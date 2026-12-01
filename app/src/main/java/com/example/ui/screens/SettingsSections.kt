@@ -51,15 +51,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.pm.PackageInfoCompat
 import com.example.BuildConfig
 import com.example.domain.model.DriverProfile
 import com.example.domain.model.FareBandRule
 import com.example.domain.model.RuleConfig
 import com.example.domain.model.Verdict
+import com.example.ota.OtaChannel
 import com.example.ota.OtaChannelDefaults
 import com.example.service.OverlayUiState
 import com.example.ui.components.DriverDisclaimerCard
@@ -268,6 +271,18 @@ fun AboutAndOtaSubsection(
   onCheckOtaUpdates: () -> Unit,
   onStartOtaUpdate: () -> Unit
 ) {
+  val context = LocalContext.current
+  val (appVersionName, appVersionCode) = remember(context) {
+    runCatching {
+      val info = context.packageManager.getPackageInfo(context.packageName, 0)
+      val name = info.versionName?.takeIf { it.isNotBlank() } ?: BuildConfig.VERSION_NAME
+      val code = PackageInfoCompat.getLongVersionCode(info).toInt().takeIf { it > 0 }
+        ?: BuildConfig.VERSION_CODE
+      name to code
+    }.getOrDefault(BuildConfig.VERSION_NAME to BuildConfig.VERSION_CODE)
+  }
+  val selectedChannel = OtaChannelDefaults.channelFromUrl(profile.otaUpdateUrl)
+
   Surface(
     shape = RoundedCornerShape(12.dp),
     color = MaterialTheme.colorScheme.surfaceVariant,
@@ -281,16 +296,17 @@ fun AboutAndOtaSubsection(
       Text("Acerca de", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
       Text("Acepta o Nel", style = MaterialTheme.typography.titleSmall)
       Text(
-        text = "Versión ${BuildConfig.VERSION_NAME} · Beta cerrada",
-        style = MaterialTheme.typography.bodyMedium
+        text = "Versión $appVersionName · beta cerrada",
+        style = MaterialTheme.typography.bodyMedium,
+        modifier = Modifier.testTag("settings_about_version_name")
       )
       val channelText = if (BuildConfig.ENABLE_OTA_UPDATER) {
-        " · ${OtaChannelDefaults.channelLabelFromUrl(profile.otaUpdateUrl)}"
+        " · ${selectedChannel.labelEs}"
       } else {
         ""
       }
       Text(
-        text = "Código ${BuildConfig.VERSION_CODE}$channelText",
+        text = "Código $appVersionCode$channelText",
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.testTag("settings_about_version_code")
@@ -298,28 +314,19 @@ fun AboutAndOtaSubsection(
 
       if (BuildConfig.ENABLE_OTA_UPDATER) {
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-        Text("Actualizaciones de prueba (APK directo)", style = MaterialTheme.typography.labelLarge)
+        Text("Actualizaciones (APK directo)", style = MaterialTheme.typography.labelLarge)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           FilterChip(
-            selected = profile.otaUpdateUrl == OtaChannelDefaults.TEST_CHANNEL_URL,
-            onClick = { onSaveProfile(profile.copy(otaUpdateUrl = OtaChannelDefaults.TEST_CHANNEL_URL)) },
-            label = { Text("Canal prueba") }
+            selected = selectedChannel == OtaChannel.TEST,
+            onClick = { onSaveProfile(profile.copy(otaUpdateUrl = OtaChannel.TEST.fixedUrl)) },
+            label = { Text(OtaChannel.TEST.labelEs) }
           )
           FilterChip(
-            selected = profile.otaUpdateUrl == OtaChannelDefaults.STABLE_CHANNEL_URL,
-            onClick = { onSaveProfile(profile.copy(otaUpdateUrl = OtaChannelDefaults.STABLE_CHANNEL_URL)) },
-            label = { Text("Canal estable") }
+            selected = selectedChannel == OtaChannel.STABLE,
+            onClick = { onSaveProfile(profile.copy(otaUpdateUrl = OtaChannel.STABLE.fixedUrl)) },
+            label = { Text(OtaChannel.STABLE.labelEs) }
           )
         }
-        OutlinedTextField(
-          value = profile.otaUpdateUrl,
-          onValueChange = { onSaveProfile(profile.copy(otaUpdateUrl = it)) },
-          label = { Text("URL de versión JSON") },
-          singleLine = true,
-          modifier = Modifier
-            .fillMaxWidth()
-            .testTag("settings_ota_url_input")
-        )
         OutlinedButton(
           onClick = onCheckOtaUpdates,
           enabled = !otaState.isChecking && !otaState.isDownloading,

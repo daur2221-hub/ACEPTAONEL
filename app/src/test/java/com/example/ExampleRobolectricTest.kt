@@ -3,14 +3,25 @@ package com.example
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.core.content.pm.PackageInfoCompat
 import com.example.data.local.AppDatabase
 import com.example.data.local.DaySummaryEntity
 import com.example.data.local.SettingsStore
 import com.example.data.repository.ShiftRepository
+import com.example.domain.model.DriverProfile
 import com.example.domain.model.OfferInput
+import com.example.ui.screens.AboutAndOtaSubsection
+import com.example.ui.theme.AceptaONelTheme
+import com.example.ui.viewmodel.OtaUiState
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -19,6 +30,45 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class ExampleRobolectricTest {
+
+  @get:Rule
+  val composeRule = createComposeRule()
+
+  @Test
+  fun `build config and package info report version 0_5 and code 5`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val info = context.packageManager.getPackageInfo(context.packageName, 0)
+    assertEquals("0.5", BuildConfig.VERSION_NAME)
+    assertEquals(5, BuildConfig.VERSION_CODE)
+    assertEquals("0.5", info.versionName)
+    assertEquals(5L, PackageInfoCompat.getLongVersionCode(info))
+  }
+
+  @Test
+  fun `about screen shows version 0_5 beta cerrada code 5 and never exposes OTA URL`() {
+    composeRule.setContent {
+      AceptaONelTheme {
+        AboutAndOtaSubsection(
+          profile = DriverProfile(),
+          otaState = OtaUiState(),
+          onSaveProfile = {},
+          onCheckOtaUpdates = {},
+          onStartOtaUpdate = {}
+        )
+      }
+    }
+
+    composeRule.onNodeWithText("Acepta o Nel").assertIsDisplayed()
+    composeRule.onNodeWithText("Versión 0.5 · beta cerrada").assertIsDisplayed()
+    composeRule.onNodeWithTag("settings_about_version_code").assertIsDisplayed()
+    composeRule.onNodeWithText("Código 5", substring = true).assertIsDisplayed()
+    composeRule.onNodeWithText("Buscar actualización").assertIsDisplayed()
+
+    assertEquals(0, composeRule.onAllNodesWithText("0.3", substring = true).fetchSemanticsNodes().size)
+    assertEquals(0, composeRule.onAllNodesWithText("0.4", substring = true).fetchSemanticsNodes().size)
+    assertEquals(0, composeRule.onAllNodesWithText("github", substring = true).fetchSemanticsNodes().size)
+    assertEquals(0, composeRule.onAllNodesWithText("https://", substring = true).fetchSemanticsNodes().size)
+  }
 
   @Test
   fun `read Spanish app name from context`() {

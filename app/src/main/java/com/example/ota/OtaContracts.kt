@@ -21,6 +21,17 @@ sealed interface OtaInstallResult {
   data class Error(val message: String) : OtaInstallResult
 }
 
+enum class OtaChannel(val labelEs: String, val fixedUrl: String) {
+  TEST(
+    labelEs = "Canal prueba",
+    fixedUrl = "https://raw.githubusercontent.com/daur2221-hub/ACEPTAONEL/main/version-test.json"
+  ),
+  STABLE(
+    labelEs = "Canal estable",
+    fixedUrl = "https://raw.githubusercontent.com/daur2221-hub/ACEPTAONEL/main/version.json"
+  )
+}
+
 interface OtaUpdateManager {
   fun isSupported(): Boolean
   suspend fun checkForUpdate(updateUrl: String, currentVersionCode: Int): OtaCheckResult
@@ -35,23 +46,21 @@ interface OtaUpdateManager {
 
 object OtaChannelDefaults {
   const val TEST_CHANNEL_URL =
-    "https://raw.githubusercontent.com/aceptaonel/releases/main/version-test.json"
+    "https://raw.githubusercontent.com/daur2221-hub/ACEPTAONEL/main/version-test.json"
   const val STABLE_CHANNEL_URL =
-    "https://raw.githubusercontent.com/aceptaonel/releases/main/version.json"
+    "https://raw.githubusercontent.com/daur2221-hub/ACEPTAONEL/main/version.json"
   const val DEFAULT_OTA_URL = TEST_CHANNEL_URL
 
-  fun channelLabelFromUrl(url: String): String {
-    val lower = url.trim().lowercase()
-    return if (
-      lower.contains("test") ||
-      lower.contains("prueba") ||
-      lower.contains("beta") ||
-      lower.contains("dev") ||
-      lower.contains("staging")
-    ) {
-      "Canal prueba"
+  fun channelFromUrl(url: String?): OtaChannel {
+    val lower = url?.trim()?.lowercase().orEmpty()
+    return if (lower == STABLE_CHANNEL_URL.lowercase() || lower.endsWith("/version.json")) {
+      OtaChannel.STABLE
     } else {
-      "Canal estable"
+      OtaChannel.TEST
     }
   }
+
+  fun resolveFixedUrl(url: String?): String = channelFromUrl(url).fixedUrl
+
+  fun channelLabelFromUrl(url: String?): String = channelFromUrl(url).labelEs
 }

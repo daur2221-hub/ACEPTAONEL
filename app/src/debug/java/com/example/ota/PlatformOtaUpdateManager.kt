@@ -69,8 +69,8 @@ class PlatformOtaUpdateManager : OtaUpdateManager {
       } finally {
         connection.disconnect()
       }
-    }.getOrElse { err ->
-      OtaCheckResult.Error(err.localizedMessage ?: "No se pudo consultar actualización")
+    }.getOrElse {
+      OtaCheckResult.Error("No se pudo consultar actualización. Revisa tu conexión.")
     }
   }
 

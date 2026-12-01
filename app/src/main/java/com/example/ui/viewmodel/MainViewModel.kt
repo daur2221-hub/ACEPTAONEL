@@ -296,8 +296,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
           statusMessage = if (manual) "Buscando actualización..." else it.statusMessage
         )
       }
+      val fixedUrl = com.example.ota.OtaChannelDefaults.resolveFixedUrl(prof.otaUpdateUrl)
       val result = otaManager.checkForUpdate(
-        updateUrl = prof.otaUpdateUrl,
+        updateUrl = fixedUrl,
         currentVersionCode = BuildConfig.VERSION_CODE
       )
       repository.updateLastOtaCheckMillis(System.currentTimeMillis())

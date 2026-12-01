@@ -103,7 +103,7 @@ class SettingsStore(private val context: Context) {
       captureMethod = safeMethod,
       onboardingCompleted = prefs[Keys.ONBOARDING_DONE] ?: false,
       adsRemoved = prefs[Keys.ADS_REMOVED] ?: false,
-      otaUpdateUrl = prefs[Keys.OTA_UPDATE_URL] ?: com.example.ota.OtaChannelDefaults.DEFAULT_OTA_URL,
+      otaUpdateUrl = com.example.ota.OtaChannelDefaults.resolveFixedUrl(prefs[Keys.OTA_UPDATE_URL]),
       lastOtaCheckMillis = prefs[Keys.LAST_OTA_CHECK_MILLIS] ?: 0L
     )
   }
@@ -173,8 +173,7 @@ class SettingsStore(private val context: Context) {
       prefs[Keys.CAPTURE_METHOD] = profile.captureMethod.name
       prefs[Keys.ONBOARDING_DONE] = profile.onboardingCompleted
       prefs[Keys.ADS_REMOVED] = profile.adsRemoved
-      prefs[Keys.OTA_UPDATE_URL] = profile.otaUpdateUrl.trim()
-        .ifEmpty { com.example.ota.OtaChannelDefaults.DEFAULT_OTA_URL }
+      prefs[Keys.OTA_UPDATE_URL] = com.example.ota.OtaChannelDefaults.resolveFixedUrl(profile.otaUpdateUrl)
       prefs[Keys.LAST_OTA_CHECK_MILLIS] = profile.lastOtaCheckMillis
     }
   }

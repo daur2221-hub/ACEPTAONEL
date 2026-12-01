@@ -57,13 +57,13 @@ class SpeedAndLogTest {
         effectivePerKmMxn = 88.60 / 14.4,
         driverDecisionName = DriverDecision.REJECTED.name,
         sourceMethod = "OCR",
-        appVersion = "0.3 (3)",
+        appVersion = "0.5 (5)",
         rawText = ""
       )
     )
 
-    val text = OfferLogFormatter.formatPlainTextLog(offers, rules, "0.3", 3)
-    assertTrue(text.contains("REGISTRO ACEPTA O NEL - v0.3 (cod. 3)"))
+    val text = OfferLogFormatter.formatPlainTextLog(offers, rules, "0.5", 5)
+    assertTrue(text.contains("REGISTRO ACEPTA O NEL - v0.5 (cod. 5)"))
     assertTrue(text.contains("tarifa min Sin minimo"))
     assertTrue(text.contains("$88.60"))
     assertTrue(text.contains("viaje 14.4 km"))
@@ -74,8 +74,24 @@ class SpeedAndLogTest {
   }
 
   @Test
-  fun `ota channel label distinguishes test and stable urls`() {
+  fun `ota channel label and fixed URLs point to real daur2221-hub ACEPTAONEL repo`() {
+    assertEquals(
+      "https://raw.githubusercontent.com/daur2221-hub/ACEPTAONEL/main/version-test.json",
+      OtaChannelDefaults.TEST_CHANNEL_URL
+    )
+    assertEquals(
+      "https://raw.githubusercontent.com/daur2221-hub/ACEPTAONEL/main/version.json",
+      OtaChannelDefaults.STABLE_CHANNEL_URL
+    )
     assertEquals("Canal prueba", OtaChannelDefaults.channelLabelFromUrl(OtaChannelDefaults.TEST_CHANNEL_URL))
     assertEquals("Canal estable", OtaChannelDefaults.channelLabelFromUrl(OtaChannelDefaults.STABLE_CHANNEL_URL))
+    assertEquals(
+      OtaChannelDefaults.TEST_CHANNEL_URL,
+      OtaChannelDefaults.resolveFixedUrl("https://raw.githubusercontent.com/aceptaonel/releases/main/version-test.json")
+    )
+    assertEquals(
+      OtaChannelDefaults.STABLE_CHANNEL_URL,
+      OtaChannelDefaults.resolveFixedUrl("https://raw.githubusercontent.com/aceptaonel/releases/main/version.json")
+    )
   }
 }
