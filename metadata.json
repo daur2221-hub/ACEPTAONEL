@@ -1,0 +1,6 @@
+{
+  "name": "Acepta o Nel",
+  "description": "Copiloto inteligente para repartidores de DiDi en México: marco de veredicto en pantalla, reglas configurables, control diario de ganancias y costos de gasolina.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

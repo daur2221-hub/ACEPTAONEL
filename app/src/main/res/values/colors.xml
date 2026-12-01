@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="charcoal_bg">#FF141416</color>
+    <color name="charcoal_surface">#FF1E1E22</color>
+    <color name="charcoal_border">#FF2C2C31</color>
+    <color name="didi_orange">#FFFF6A00</color>
+    <color name="off_white">#FFF5F5F2</color>
+    <color name="muted_gray">#FF9C9CA3</color>
+</resources>

@@ -1,0 +1,124 @@
+package com.example.service
+
+import android.accessibilityservice.AccessibilityService
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import com.example.AceptaONelApp
+import com.example.BuildConfig
+import com.example.domain.engine.OfferParseResult
+import com.example.domain.model.CaptureMethod
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+/**
+ * Fallback AccessibilityService (for private test APKs only, never the Play Store publishing path).
+ * Reads visible text on-device only when a DiDi offer ('Aceptar' or 'Moto') is visible
+ * at most 1 frame per second, and NEVER taps or interacts with DiDi.
+ */
+class DiDiOfferAccessibilityService : AccessibilityService() {
+
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+  private var lastProcessedTimestamp = 0L
+
+  override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+    if (!BuildConfig.ALLOW_ACCESSIBILITY_FALLBACK) return
+    if (event == null) return
+    val app = application as? AceptaONelApp ?: return
+    val overlayState = app.container.overlayStateHolder
+    val currentState = overlayState.state.value
+    if (!currentState.isShiftActive) return
+
+    if (currentState.activeCaptureMethod == CaptureMethod.SCREEN_SHARING) return
+
+    val pkg = event.packageName?.toString().orEmpty()
+    if (pkg == packageName) return
+
+    val now = System.currentTimeMillis()
+    if (now - lastProcessedTimestamp < 1000L) return
+    lastProcessedTimestamp = now
+
+    val root = rootInActiveWindow ?: return
+    val textBuilder = StringBuilder()
+    collectNodeText(root, textBuilder)
+    val rawText = textBuilder.toString().trim()
+    if (rawText.length < 6) {
+      overlayState.setCaptureIdle()
+      return
+    }
+
+    val repo = app.container.repository
+    if (!repo.isDiDiOfferVisible(rawText)) {
+      overlayState.setCaptureIdle()
+      return
+    }
+
+    overlayState.setCaptureReading(rawText = rawText, source = "Accesibilidad")
+
+    scope.launch {
+      val rules = repo.ruleConfigFlow.first()
+      when (val parsed = repo.parseRawOfferText(rawText)) {
+        is OfferParseResult.Success -> {
+          val fingerprint = repo.offerFingerprint(parsed.offer)
+          if (fingerprint == overlayState.state.value.lastOfferFingerprint) {
+            overlayState.recordRawCaptureDebug(
+              rawText = rawText,
+              source = "Accesibilidad",
+              parseStatus = "Misma oferta detectada (sin duplicar)"
+            )
+            return@launch
+          }
+          val (offerId, result) = repo.evaluateAndRecordOffer(
+            offer = parsed.offer,
+            sourceMethod = "Accesibilidad"
+          )
+          val streak = repo.computeCurrentRejectionStreak()
+          overlayState.updateOfferVerdict(
+            offerId = offerId,
+            offer = parsed.offer,
+            result = result,
+            fingerprint = fingerprint,
+            source = "Accesibilidad",
+            streak = streak,
+            maxStreak = rules.maxConsecutiveRejections,
+            streakEnabled = rules.rejectionStreakEnabled
+          )
+        }
+        is OfferParseResult.Failure -> {
+          overlayState.reportParsingFailed(
+            message = parsed.reason,
+            rawText = rawText,
+            source = "Accesibilidad"
+          )
+        }
+      }
+    }
+  }
+
+  private fun collectNodeText(node: AccessibilityNodeInfo?, out: StringBuilder) {
+    if (node == null) return
+    node.text?.let {
+      if (it.isNotBlank()) {
+        out.append(it).append('\n')
+      }
+    }
+    node.contentDescription?.let {
+      if (it.isNotBlank()) {
+        out.append(it).append('\n')
+      }
+    }
+    for (i in 0 until node.childCount) {
+      collectNodeText(node.getChild(i), out)
+    }
+  }
+
+  override fun onInterrupt() = Unit
+
+  override fun onDestroy() {
+    scope.cancel()
+    super.onDestroy()
+  }
+}
