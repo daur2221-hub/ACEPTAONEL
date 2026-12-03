@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.TwoWheeler
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -96,6 +97,7 @@ fun TodayScreen(
   val scrollState = rememberScrollState()
   val coroutineScope = rememberCoroutineScope()
   var permissionsCardY by remember { mutableStateOf(0) }
+  var showShiftDisclaimer by remember { mutableStateOf(false) }
 
   val gross = todaySummary?.grossMxn ?: 0.0
   val net = todaySummary?.netMxn ?: 0.0
@@ -330,7 +332,7 @@ fun TodayScreen(
             }
           } else {
             Button(
-              onClick = onStartShift,
+              onClick = { showShiftDisclaimer = true },
               modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp)
@@ -466,19 +468,36 @@ fun TodayScreen(
               color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             overlayState.lastOfferId?.let { id ->
+              var selectedDecision by remember(id) { mutableStateOf<DriverDecision?>(null) }
               Spacer(Modifier.height(10.dp))
               Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
-                  onClick = { onRecordDecision(id, DriverDecision.ACCEPTED) },
-                  modifier = Modifier.weight(1f)
+                  onClick = {
+                    if (selectedDecision == null) {
+                      selectedDecision = DriverDecision.ACCEPTED
+                      onRecordDecision(id, DriverDecision.ACCEPTED)
+                    }
+                  },
+                  enabled = selectedDecision == null,
+                  modifier = Modifier
+                    .weight(1f)
+                    .testTag("today_mark_accepted_button")
                 ) {
-                  Text("Marcar aceptada")
+                  Text(if (selectedDecision == DriverDecision.ACCEPTED) "Aceptada" else "Marcar aceptada")
                 }
                 OutlinedButton(
-                  onClick = { onRecordDecision(id, DriverDecision.REJECTED) },
-                  modifier = Modifier.weight(1f)
+                  onClick = {
+                    if (selectedDecision == null) {
+                      selectedDecision = DriverDecision.REJECTED
+                      onRecordDecision(id, DriverDecision.REJECTED)
+                    }
+                  },
+                  enabled = selectedDecision == null,
+                  modifier = Modifier
+                    .weight(1f)
+                    .testTag("today_mark_rejected_button")
                 ) {
-                  Text("Marcar rechazada")
+                  Text(if (selectedDecision == DriverDecision.REJECTED) "Rechazada" else "Marcar rechazada")
                 }
               }
             }
@@ -532,6 +551,39 @@ fun TodayScreen(
         }
       }
     }
+  }
+
+  if (showShiftDisclaimer) {
+    AlertDialog(
+      onDismissRequest = { showShiftDisclaimer = false },
+      title = { Text("Aviso de beta cerrada") },
+      text = {
+        Text(
+          "Acepta o Nel está en beta cerrada y puede presentar fallas de lectura o cálculo.\n\n" +
+            "Tú eres el único responsable de decidir si aceptas o rechazas cada viaje en DiDi."
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            showShiftDisclaimer = false
+            onStartShift()
+          },
+          modifier = Modifier.testTag("shift_disclaimer_accept_button")
+        ) {
+          Text("Entendido, iniciar captura")
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = { showShiftDisclaimer = false },
+          modifier = Modifier.testTag("shift_disclaimer_cancel_button")
+        ) {
+          Text("Cancelar")
+        }
+      },
+      modifier = Modifier.testTag("shift_disclaimer_dialog")
+    )
   }
 }
 

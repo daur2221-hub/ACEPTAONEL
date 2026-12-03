@@ -8,7 +8,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -21,6 +23,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -225,6 +228,16 @@ class ShiftCaptureService : Service() {
       fullBitmap.copyPixelsFromBuffer(buffer)
       image.close()
 
+      // Mask our own floating bubble before OCR so ML Kit never reads Acepta o Nel UI
+      maskOverlayViewOnBitmap(
+        bitmap = fullBitmap,
+        overlayView = bubbleOverlayView,
+        screenWidthPx = metrics.widthPixels,
+        screenHeightPx = metrics.heightPixels,
+        bitmapWidth = width,
+        bitmapHeight = height
+      )
+
       // Crop to bottom 66% of the screen where the DiDi offer bottom card sits,
       // excluding the top verdict banner and top map earnings/surge indicators.
       val cropTop = (height * 0.34f).toInt().coerceIn(0, height - 1)
@@ -243,13 +256,9 @@ class ShiftCaptureService : Service() {
       textRecognizer.process(inputImage)
         .addOnSuccessListener { visionText ->
           val filteredText = visionText.textBlocks
-            .map { it.text.trim() }
-            .filter { blockText ->
-              blockText.isNotEmpty() &&
-                !blockText.contains("Acepta o Nel", ignoreCase = true) &&
-                blockText != CaptureActivityState.IDLE.labelEs &&
-                blockText != CaptureActivityState.READING.labelEs
-            }
+            .flatMap { it.text.lines() }
+            .map { it.trim() }
+            .filter { line -> !isOwnOverlayNoiseLine(line) }
             .joinToString("\n")
             .trim()
 
@@ -278,6 +287,48 @@ class ShiftCaptureService : Service() {
       null,
       mainHandler
     )
+  }
+
+  private fun maskOverlayViewOnBitmap(
+    bitmap: Bitmap,
+    overlayView: View?,
+    screenWidthPx: Int,
+    screenHeightPx: Int,
+    bitmapWidth: Int,
+    bitmapHeight: Int
+  ) {
+    if (overlayView == null || !overlayView.isAttachedToWindow || overlayView.visibility != View.VISIBLE) return
+    val vw = overlayView.width
+    val vh = overlayView.height
+    if (vw <= 0 || vh <= 0 || screenWidthPx <= 0 || screenHeightPx <= 0) return
+
+    val loc = IntArray(2)
+    overlayView.getLocationOnScreen(loc)
+    val scaleX = bitmapWidth.toFloat() / screenWidthPx.toFloat()
+    val scaleY = bitmapHeight.toFloat() / screenHeightPx.toFloat()
+
+    val pad = 6f
+    val left = (loc[0] * scaleX - pad).coerceIn(0f, bitmapWidth.toFloat())
+    val top = (loc[1] * scaleY - pad).coerceIn(0f, bitmapHeight.toFloat())
+    val right = ((loc[0] + vw) * scaleX + pad).coerceIn(left, bitmapWidth.toFloat())
+    val bottom = ((loc[1] + vh) * scaleY + pad).coerceIn(top, bitmapHeight.toFloat())
+    if (right <= left || bottom <= top) return
+
+    val canvas = Canvas(bitmap)
+    val paint = Paint().apply {
+      color = Color.rgb(20, 20, 22)
+      style = Paint.Style.FILL
+    }
+    canvas.drawRect(left, top, right, bottom, paint)
+  }
+
+  private fun isOwnOverlayNoiseLine(line: String): Boolean {
+    if (line.isBlank()) return true
+    if (line.contains("Acepta o Nel", ignoreCase = true)) return true
+    if (line.equals(CaptureActivityState.IDLE.labelEs, ignoreCase = true)) return true
+    if (line.equals(CaptureActivityState.READING.labelEs, ignoreCase = true)) return true
+    if (line.equals(CaptureActivityState.STOPPED.labelEs, ignoreCase = true)) return true
+    return OWN_OVERLAY_LINE_REGEX.containsMatchIn(line)
   }
 
   /**
@@ -548,6 +599,10 @@ class ShiftCaptureService : Service() {
     const val EXTRA_PROJECTION_DATA = "extra_projection_data"
     const val EXTRA_CAPTURE_METHOD = "extra_capture_method"
     private const val NOTIFICATION_ID = 4012
+    private val OWN_OVERLAY_LINE_REGEX = Regex(
+      """^(?:ACEPTA|M[AÁ]S\s+O\s+MENOS|NEL|PENDIENTE|SIN\s+REGLA)$|^(?:Gan\.|Racha\s+\d+|Confirmando\s+distancia|No\s+se\s+pudo\s+leer\s+la\s+distancia|En\s+espera\s+de\s+oferta|Sin\s+reglas\s+activas)""",
+      RegexOption.IGNORE_CASE
+    )
 
     fun startWithProjection(
       context: Context,

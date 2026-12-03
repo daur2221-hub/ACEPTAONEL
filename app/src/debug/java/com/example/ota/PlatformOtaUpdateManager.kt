@@ -36,9 +36,14 @@ class PlatformOtaUpdateManager : OtaUpdateManager {
     runCatching {
       val connection = (URL(trimmedUrl).openConnection() as HttpURLConnection).apply {
         requestMethod = "GET"
+        useCaches = false
+        defaultUseCaches = false
         connectTimeout = 8_000
         readTimeout = 8_000
         setRequestProperty("Accept", "application/json")
+        setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate")
+        setRequestProperty("Pragma", "no-cache")
+        setRequestProperty("User-Agent", "AceptaONel-Android")
       }
       try {
         val code = connection.responseCode

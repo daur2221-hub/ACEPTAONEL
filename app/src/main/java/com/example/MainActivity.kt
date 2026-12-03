@@ -161,13 +161,16 @@ private fun AceptaONelRoot(
   val regexConfig by mainViewModel.regexConfig.collectAsStateWithLifecycle()
   val todaySummary by mainViewModel.todaySummary.collectAsStateWithLifecycle()
   val allDays by mainViewModel.allDays.collectAsStateWithLifecycle()
-  val todayOffers by mainViewModel.todayOffers.collectAsStateWithLifecycle()
+  val selectedHistoryDateIso by mainViewModel.selectedHistoryDateIso.collectAsStateWithLifecycle()
+  val availableHistoryDates by mainViewModel.availableHistoryDates.collectAsStateWithLifecycle()
+  val selectedDayOffers by mainViewModel.selectedDayOffers.collectAsStateWithLifecycle()
   val overlayState by mainViewModel.overlayState.collectAsStateWithLifecycle()
   val realSpeedStats by mainViewModel.realSpeedStats.collectAsStateWithLifecycle()
   val suggestedMinPerKm by mainViewModel.suggestedMinPerKm.collectAsStateWithLifecycle()
   val otaState by mainViewModel.otaState.collectAsStateWithLifecycle()
   val rejectionStreak by mainViewModel.rejectionStreak.collectAsStateWithLifecycle()
   val billingMessage by mainViewModel.billingMessage.collectAsStateWithLifecycle()
+  val decisionMessage by mainViewModel.decisionMessage.collectAsStateWithLifecycle()
 
   val currentProfile = profile
   if (currentProfile == null) {
@@ -189,6 +192,7 @@ private fun AceptaONelRoot(
     val observer = LifecycleEventObserver { _, event ->
       if (event == Lifecycle.Event.ON_RESUME) {
         permissionsState = readPermissionsState(context)
+        mainViewModel.checkForUpdatesOnAppOpen()
       }
     }
     lifecycleOwner.lifecycle.addObserver(observer)
@@ -250,10 +254,11 @@ private fun AceptaONelRoot(
 
   fun copyOfferLogToClipboard() {
     val logText = OfferLogFormatter.formatPlainTextLog(
-      offers = todayOffers,
+      offers = selectedDayOffers,
       rules = rules,
       versionName = BuildConfig.VERSION_NAME,
-      versionCode = BuildConfig.VERSION_CODE
+      versionCode = BuildConfig.VERSION_CODE,
+      dateLabel = selectedHistoryDateIso
     )
     clipboardManager.setText(AnnotatedString(logText))
     scope.launch {
@@ -278,7 +283,7 @@ private fun AceptaONelRoot(
   }
 
   LaunchedEffect(Unit) {
-    mainViewModel.checkForUpdatesOnStartupIfNeeded()
+    mainViewModel.checkForUpdatesOnAppOpen()
   }
 
   LaunchedEffect(overlayState.isShiftActive) {
@@ -291,6 +296,13 @@ private fun AceptaONelRoot(
     billingMessage?.let { msg ->
       snackbarHostState.showSnackbar(msg)
       mainViewModel.clearBillingMessage()
+    }
+  }
+
+  LaunchedEffect(decisionMessage) {
+    decisionMessage?.let { msg ->
+      snackbarHostState.showSnackbar(msg)
+      mainViewModel.clearDecisionMessage()
     }
   }
 
@@ -509,7 +521,7 @@ private fun AceptaONelRoot(
                 onRequestBattery = ::requestBatteryOptimizationExemption,
                 onRequestAccessibility = ::requestAccessibilitySettings,
                 onRecordDecision = { id, decision ->
-                  mainViewModel.recordDecision(id, decision)
+                  mainViewModel.recordDecision(id, decision, clearTodayCard = true)
                 }
               )
             }
@@ -523,10 +535,16 @@ private fun AceptaONelRoot(
 
             composable(AppRoutes.OFFERS) {
               OffersScreen(
-                offers = todayOffers,
+                offers = selectedDayOffers,
                 rejectionStreak = rejectionStreak,
                 rules = rules,
-                onRecordDecision = { id, decision -> mainViewModel.recordDecision(id, decision) },
+                selectedDateIso = selectedHistoryDateIso,
+                availableDates = availableHistoryDates,
+                todayIso = mainViewModel.todayIso,
+                onSelectDate = { mainViewModel.selectHistoryDate(it) },
+                onRecordDecision = { id, decision ->
+                  mainViewModel.recordDecision(id, decision, clearTodayCard = false)
+                },
                 onCopyLog = ::copyOfferLogToClipboard
               )
             }

@@ -222,4 +222,78 @@ class OfferParserTest {
       parser.offerFingerprint(pipeConfused.offer)
     )
   }
+
+  @Test
+  fun `parses meter pickup 278 m as pickupKm 0_278 and keeps 4_2 km as tripKm with ACEPTA verdict`() {
+    val raw = """
+      Moto
+      $39.36
+      2 min (278 m)
+      Av. Central 100, Valle de Aragón
+      12 min (4.2 km)
+      Rosarito 24, Jardines de Sn Gabriel, Ecatepec
+      Aceptar
+    """.trimIndent()
+
+    val result = parser.parse(raw)
+    assertTrue(result is OfferParseResult.Success)
+    val offer = (result as OfferParseResult.Success).offer
+    assertEquals(39.36, offer.fareMxn, 0.01)
+    assertEquals(2, offer.pickupMinutes)
+    assertEquals(0.278, offer.pickupKm ?: 0.0, 0.001)
+    assertEquals(12, offer.tripMinutes)
+    assertEquals(4.2, offer.tripKm, 0.01)
+    assertTrue(offer.destinationZone?.contains("Rosarito 24") == true)
+
+    val rules = RuleConfig(
+      minPerKmEnabled = true,
+      minPerKmMxn = 6.0,
+      minHourlyEnabled = true,
+      minHourlyMxn = 90.0,
+      minFareEnabled = false
+    )
+    val decision = engine.evaluate(offer, rules)
+    assertEquals(39.36 / 4.2, decision.effectivePerKmMxn ?: 0.0, 0.01)
+    assertEquals(Verdict.ACEPTA, decision.verdict)
+
+    // Also handles split line "2 min\n(278 m)"
+    val splitRaw = raw.replace("2 min (278 m)", "2 min\n(278 m)")
+    val splitOffer = (parser.parse(splitRaw) as OfferParseResult.Success).offer
+    assertEquals(0.278, splitOffer.pickupKm ?: 0.0, 0.001)
+    assertEquals(4.2, splitOffer.tripKm, 0.01)
+  }
+
+  @Test
+  fun `ignores own overlay text such as ACEPTA, NEL, Gan and Racha during visibility and parsing`() {
+    assertFalse(
+      parser.isDiDiOfferVisible(
+        """
+        Acepta o Nel
+        ACEPTA
+        Gan. $60
+        Racha 1/2
+        Leyendo
+        """.trimIndent()
+      )
+    )
+
+    val mixed = """
+      Acepta o Nel
+      NEL
+      Gan. $120
+      Racha 2/3
+      Moto
+      $48.50
+      4 min (1.1 km)
+      Origen 10
+      14 min (6.8 km)
+      Destino 20
+      Aceptar
+    """.trimIndent()
+    val result = parser.parse(mixed) as OfferParseResult.Success
+    assertEquals(48.50, result.offer.fareMxn, 0.01)
+    assertEquals(6.8, result.offer.tripKm, 0.01)
+    assertEquals("Origen 10", result.offer.pickupAddress)
+    assertEquals("Destino 20", result.offer.destinationZone)
+  }
 }

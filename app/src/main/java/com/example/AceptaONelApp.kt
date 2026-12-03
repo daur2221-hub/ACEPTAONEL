@@ -22,9 +22,7 @@ class AppContainer(application: Application) {
     )
   }
   val overlayStateHolder: OverlayStateHolder by lazy { OverlayStateHolder() }
-  val otaManager: com.example.ota.OtaUpdateManager by lazy {
-    com.example.ota.PlatformOtaUpdateManager()
-  }
+  var otaManager: com.example.ota.OtaUpdateManager = com.example.ota.PlatformOtaUpdateManager()
 }
 
 class AceptaONelApp : Application() {

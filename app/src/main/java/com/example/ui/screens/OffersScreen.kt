@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -43,8 +45,10 @@ import com.example.domain.model.Verdict
 import com.example.ui.components.VerdictBadge
 import com.example.ui.components.formatMxn
 import com.example.ui.overlay.verdictColor
+import com.example.ui.theme.VerdictAceptaColor
 import com.example.ui.theme.VerdictNelColor
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -53,9 +57,23 @@ fun OffersScreen(
   offers: List<OfferEntity>,
   rejectionStreak: Int,
   rules: RuleConfig,
+  selectedDateIso: String = "",
+  availableDates: List<String> = emptyList(),
+  todayIso: String = selectedDateIso,
+  onSelectDate: (String) -> Unit = {},
   onRecordDecision: (Long, DriverDecision) -> Unit,
   onCopyLog: () -> Unit
 ) {
+  val dateChoices = if (availableDates.isNotEmpty()) {
+    availableDates
+  } else if (selectedDateIso.isNotBlank()) {
+    listOf(selectedDateIso)
+  } else {
+    emptyList()
+  }
+  val selectedDateLabel = formatHistoryDateLabel(selectedDateIso, todayIso)
+  val isTodaySelected = selectedDateIso.isBlank() || selectedDateIso == todayIso
+
   Column(
     horizontalAlignment = Alignment.CenterHorizontally,
     modifier = Modifier.fillMaxSize()
@@ -72,13 +90,35 @@ fun OffersScreen(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
       ) {
+        if (dateChoices.size > 1) {
+          LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("offers_day_selector")
+          ) {
+            items(dateChoices, key = { it }) { dateIso ->
+              val label = formatHistoryDateLabel(dateIso, todayIso)
+              FilterChip(
+                selected = dateIso == selectedDateIso,
+                onClick = { onSelectDate(dateIso) },
+                label = { Text(label) },
+                modifier = Modifier.testTag("offers_day_chip_$dateIso")
+              )
+            }
+          }
+        }
         Row(
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically,
           modifier = Modifier.fillMaxWidth()
         ) {
           Text(
-            text = "Ofertas de hoy: ${offers.size}",
+            text = if (isTodaySelected) {
+              "Ofertas de hoy: ${offers.size}"
+            } else {
+              "Ofertas ($selectedDateLabel): ${offers.size}"
+            },
             style = MaterialTheme.typography.titleMedium
           )
           Text(
@@ -103,7 +143,7 @@ fun OffersScreen(
             modifier = Modifier.size(16.dp)
           )
           Spacer(Modifier.width(6.dp))
-          Text("Copiar registro")
+          Text(if (isTodaySelected) "Copiar registro" else "Copiar registro ($selectedDateLabel)")
         }
       }
     }
@@ -123,10 +163,17 @@ fun OffersScreen(
             modifier = Modifier.size(48.dp)
           )
           Spacer(Modifier.height(12.dp))
-          Text("Sin ofertas registradas hoy", style = MaterialTheme.typography.titleLarge)
+          Text(
+            text = if (isTodaySelected) "Sin ofertas registradas hoy" else "Sin ofertas en $selectedDateLabel",
+            style = MaterialTheme.typography.titleLarge
+          )
           Spacer(Modifier.height(4.dp))
           Text(
-            "Cuando aparezca una oferta de DiDi en pantalla, aparecerá aquí con su veredicto.",
+            text = if (isTodaySelected) {
+              "Cuando aparezca una oferta de DiDi en pantalla, aparecerá aquí con su veredicto."
+            } else {
+              "No hay ofertas guardadas para esa fecha."
+            },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
           )
@@ -151,6 +198,28 @@ fun OffersScreen(
       }
     }
   }
+}
+
+internal fun formatHistoryDateLabel(dateIso: String, todayIso: String): String {
+  if (dateIso.isBlank() || dateIso == todayIso) return "Hoy"
+  return runCatching {
+    val isoFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+    val todayDate = isoFmt.parse(todayIso)
+    val targetDate = isoFmt.parse(dateIso)
+    if (todayDate != null && targetDate != null) {
+      val cal = Calendar.getInstance().apply {
+        time = todayDate
+        add(Calendar.DAY_OF_YEAR, -1)
+      }
+      if (isoFmt.format(cal.time) == dateIso) {
+        return "Ayer"
+      }
+      SimpleDateFormat("EEE d MMM", Locale.forLanguageTag("es-MX")).format(targetDate)
+        .replaceFirstChar { it.uppercase() }
+    } else {
+      dateIso
+    }
+  }.getOrDefault(dateIso)
 }
 
 @Composable
@@ -255,13 +324,25 @@ private fun OfferItemCard(
           selected = decision == DriverDecision.ACCEPTED,
           onClick = { onDecision(DriverDecision.ACCEPTED) },
           leadingIcon = { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp)) },
-          label = { Text("Aceptada") }
+          label = { Text("Aceptada") },
+          colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = VerdictAceptaColor.copy(alpha = 0.2f),
+            selectedLabelColor = VerdictAceptaColor,
+            selectedLeadingIconColor = VerdictAceptaColor
+          ),
+          modifier = Modifier.testTag("offer_accept_chip_${offer.id}")
         )
         FilterChip(
           selected = decision == DriverDecision.REJECTED,
           onClick = { onDecision(DriverDecision.REJECTED) },
           leadingIcon = { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(16.dp)) },
-          label = { Text("Rechazada") }
+          label = { Text("Rechazada") },
+          colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = VerdictNelColor.copy(alpha = 0.2f),
+            selectedLabelColor = VerdictNelColor,
+            selectedLeadingIconColor = VerdictNelColor
+          ),
+          modifier = Modifier.testTag("offer_reject_chip_${offer.id}")
         )
         if (decision == DriverDecision.PENDING) {
           Text(

@@ -20,15 +20,20 @@ import com.example.ota.OtaCheckResult
 import com.example.ota.OtaInstallResult
 import com.example.ota.OtaUpdateInfo
 import com.example.service.OverlayUiState
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
 
 data class OtaUiState(
   val availableUpdate: OtaUpdateInfo? = null,
@@ -64,6 +69,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   val todayOffers: StateFlow<List<OfferEntity>> = repository.observeTodayOffers()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val todayIso: String
+    get() = repository.todayIso()
+
+  private val _selectedHistoryDateIso = MutableStateFlow(repository.todayIso())
+  val selectedHistoryDateIso: StateFlow<String> = _selectedHistoryDateIso.asStateFlow()
+
+  val availableHistoryDates: StateFlow<List<String>> = combine(
+    repository.observeOfferDates(),
+    allDays
+  ) { offerDates, daySummaries ->
+    val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+    val last7Days = (0..6).map { offset ->
+      Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -offset) }.time.let(fmt::format)
+    }
+    (last7Days + offerDates + daySummaries.map { it.dateIso })
+      .distinct()
+      .sortedDescending()
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), listOf(repository.todayIso()))
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  val selectedDayOffers: StateFlow<List<OfferEntity>> = selectedHistoryDateIso
+    .flatMapLatest { dateIso -> repository.observeOffersForDay(dateIso) }
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   val realSpeedStats: StateFlow<RealSpeedStats> = repository.realSpeedStatsFlow
@@ -107,10 +136,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   private val _billingMessage = MutableStateFlow<String?>(null)
   val billingMessage: StateFlow<String?> = _billingMessage.asStateFlow()
 
+  private val _decisionMessage = MutableStateFlow<String?>(null)
+  val decisionMessage: StateFlow<String?> = _decisionMessage.asStateFlow()
+
   private val _otaState = MutableStateFlow(OtaUiState())
   val otaState: StateFlow<OtaUiState> = _otaState.asStateFlow()
 
-  private var startupOtaChecked = false
+  private var lastAutoOtaAttemptMillis = 0L
+
+  fun selectHistoryDate(dateIso: String) {
+    _selectedHistoryDateIso.value = dateIso
+  }
 
   fun completeOnboarding(profile: DriverProfile, rules: RuleConfig) {
     viewModelScope.launch {
@@ -120,8 +156,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun updateProfile(profile: DriverProfile) {
+    val previousUrl = driverProfile.value?.otaUpdateUrl
     viewModelScope.launch {
       repository.saveProfile(profile)
+      if (previousUrl != null && previousUrl != profile.otaUpdateUrl) {
+        checkForUpdatesOnAppOpen(force = true)
+      }
     }
   }
 
@@ -191,10 +231,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun recordDecision(offerId: Long, decision: DriverDecision) {
+  fun recordDecision(offerId: Long, decision: DriverDecision, clearTodayCard: Boolean = false) {
     viewModelScope.launch {
-      repository.recordDriverDecision(offerId, decision)
+      val changed = repository.recordDriverDecision(offerId, decision)
+      if (clearTodayCard) {
+        overlayStateHolder.clearLastEvaluatedOffer()
+      }
+      val msg = when {
+        !changed && decision == DriverDecision.ACCEPTED -> "Este viaje ya estaba marcado como aceptado"
+        !changed && decision == DriverDecision.REJECTED -> "Este viaje ya estaba marcado como rechazado"
+        decision == DriverDecision.ACCEPTED -> "Viaje aceptado · guardado en Historial"
+        decision == DriverDecision.REJECTED -> "Viaje rechazado · guardado en Historial"
+        else -> null
+      }
+      if (msg != null) {
+        _decisionMessage.value = msg
+      }
     }
+  }
+
+  fun clearDecisionMessage() {
+    _decisionMessage.value = null
   }
 
   fun updateDayManual(day: DaySummaryEntity) {
@@ -222,9 +279,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun checkForUpdatesOnStartupIfNeeded() {
-    if (!BuildConfig.ENABLE_OTA_UPDATER || !otaManager.isSupported() || startupOtaChecked) return
-    startupOtaChecked = true
+  fun checkForUpdatesOnAppOpen(force: Boolean = false) {
+    if (!BuildConfig.ENABLE_OTA_UPDATER || !otaManager.isSupported()) return
+    val currentState = _otaState.value
+    if (currentState.isChecking || currentState.isDownloading) return
+    val now = System.currentTimeMillis()
+    val shouldCheck = force ||
+      lastAutoOtaAttemptMillis == 0L ||
+      (currentState.availableUpdate == null && now - lastAutoOtaAttemptMillis >= 30_000L)
+    if (!shouldCheck) return
+    lastAutoOtaAttemptMillis = now
     checkForUpdatesInternal(manual = false)
   }
 

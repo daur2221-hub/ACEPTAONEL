@@ -43,6 +43,7 @@ class DiDiOfferAccessibilityService : AccessibilityService() {
     lastProcessedTimestamp = now
 
     val root = rootInActiveWindow ?: return
+    if (root.packageName?.toString() == packageName) return
     val textBuilder = StringBuilder()
     collectNodeText(root, textBuilder)
     val rawText = textBuilder.toString().trim()

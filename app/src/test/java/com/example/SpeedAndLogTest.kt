@@ -78,13 +78,34 @@ class SpeedAndLogTest {
         effectivePerKmMxn = null,
         driverDecisionName = DriverDecision.PENDING.name,
         sourceMethod = "OCR",
-        appVersion = "0.6 (6)",
+        appVersion = "v0.6.1",
+        rawText = ""
+      ),
+      OfferEntity(
+        id = 3L,
+        dateIso = "2026-12-02",
+        timestampMillis = 1764540200000L,
+        fareMxn = 39.36,
+        tripKm = 4.2,
+        pickupMinutes = 2,
+        pickupKm = 0.278,
+        tripMinutes = 12,
+        pickupAddress = "Av. Central",
+        destinationZone = "Rosarito 24, Ecatepec",
+        isRiskZone = false,
+        verdictName = "ACEPTA",
+        reason = "Cumple todas las reglas",
+        estimatedProfitMxn = 35.0,
+        effectivePerKmMxn = 39.36 / 4.2,
+        driverDecisionName = DriverDecision.ACCEPTED.name,
+        sourceMethod = "OCR",
+        appVersion = "v0.6.1",
         rawText = ""
       )
     )
 
-    val text = OfferLogFormatter.formatPlainTextLog(offers, rules, "0.6", 6)
-    assertTrue(text.contains("REGISTRO ACEPTA O NEL - v0.6 (cod. 6)"))
+    val text = OfferLogFormatter.formatPlainTextLog(offers, rules, "0.6.1", 7, dateLabel = "2026-12-02")
+    assertTrue(text.contains("REGISTRO ACEPTA O NEL - v0.6.1 (cod. 7) | 2026-12-02"))
     assertTrue(text.contains("tarifa min Sin minimo"))
     assertTrue(text.contains("$88.60"))
     assertTrue(text.contains("viaje 14.4 km"))
@@ -93,6 +114,7 @@ class SpeedAndLogTest {
     assertTrue(text.contains("NEL: Zona de riesgo en destino"))
     assertTrue(text.contains("gan s/d"))
     assertTrue(text.contains("PENDIENTE: No se pudo leer la distancia del viaje"))
+    assertTrue(text.contains("rec 278 m/2 min"))
     assertFalse(text.contains("{"))
   }
 

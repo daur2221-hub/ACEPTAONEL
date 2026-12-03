@@ -190,6 +190,21 @@ class OverlayStateHolder {
     }
   }
 
+  fun clearLastEvaluatedOffer() {
+    _state.update {
+      it.copy(
+        isOfferOnScreen = false,
+        currentVerdict = Verdict.SIN_REGLA,
+        verdictReason = "En espera de oferta DiDi...",
+        estimatedProfitMxn = null,
+        lastOffer = null,
+        lastDecision = null,
+        lastOfferId = null,
+        lastOfferFingerprint = null
+      )
+    }
+  }
+
   fun updateStreak(streak: Int, maxStreak: Int, enabled: Boolean) {
     _state.update {
       it.copy(

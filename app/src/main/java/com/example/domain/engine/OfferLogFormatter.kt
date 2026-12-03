@@ -19,7 +19,8 @@ object OfferLogFormatter {
     offers: List<OfferEntity>,
     rules: RuleConfig,
     versionName: String,
-    versionCode: Int
+    versionCode: Int,
+    dateLabel: String? = null
   ): String {
     val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
 
@@ -52,14 +53,15 @@ object OfferLogFormatter {
     }
 
     return buildString {
-      appendLine("REGISTRO ACEPTA O NEL - v$versionName (cod. $versionCode)")
+      val dateSuffix = dateLabel?.takeIf { it.isNotBlank() }?.let { " | $it" }.orEmpty()
+      appendLine("REGISTRO ACEPTA O NEL - v$versionName (cod. $versionCode)$dateSuffix")
       appendLine(
         "Reglas: min $minKmText | min $minHourlyText | tarifa min $minFareText | recogida $pickupText | evitar: $zoneText"
       )
       appendLine("Total ofertas: ${offers.size}")
       appendLine("---")
       if (offers.isEmpty()) {
-        appendLine("Sin ofertas registradas hoy.")
+        appendLine("Sin ofertas registradas${dateLabel?.let { " el $it" } ?: " hoy"}.")
       } else {
         offers.forEach { offer ->
           val timeText = dateFormat.format(Date(offer.timestampMillis))
@@ -70,7 +72,13 @@ object OfferLogFormatter {
           } else {
             "km s/d"
           }
-          val pickupKmPart = offer.pickupKm?.let { "${String.format(Locale.US, "%.1f", it)} km" } ?: "s/d"
+          val pickupKmPart = offer.pickupKm?.let { pKm ->
+            if (pKm in 0.001..0.999) {
+              "${(pKm * 1000).roundToInt()} m"
+            } else {
+              "${String.format(Locale.US, "%.1f", pKm)} km"
+            }
+          } ?: "s/d"
           val pickupMinPart = offer.pickupMinutes?.let { "$it min" } ?: "s/d"
           val destText = buildString {
             append(offer.destinationZone?.takeIf { it.isNotBlank() } ?: "Destino s/d")

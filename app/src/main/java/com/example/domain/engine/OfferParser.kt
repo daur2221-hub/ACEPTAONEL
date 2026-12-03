@@ -32,8 +32,12 @@ class OfferParser {
   private val acceptRegex = Regex("""\bAceptar\b""", RegexOption.IGNORE_CASE)
   private val riskZoneRegex = Regex("""\bzona\s+(?:de\s+)?riesgo\b""", RegexOption.IGNORE_CASE)
   private val ratingTripsRegex = Regex("""\bviajes?\b|[★☆]""", RegexOption.IGNORE_CASE)
+  private val ownOverlayNoiseRegex = Regex(
+    """^(?:ACEPTA|M[AÁ]S\s+O\s+MENOS|NEL|PENDIENTE|SIN\s+REGLA|Acepta\s+o\s+Nel|Capturando|Leyendo|Detenido)$|^(?:Gan\.|Racha\s+\d+|Confirmando\s+distancia|No\s+se\s+pudo\s+leer\s+la\s+distancia|En\s+espera\s+de\s+oferta|Sin\s+reglas\s+activas)""",
+    RegexOption.IGNORE_CASE
+  )
   private val legRegex = Regex(
-    """\b(\d{1,3})\s*min\b(?:\s*[\(\[·•\-|,/y:]\s*|\s+)(\d{1,3}(?:[.,]\d{1,2})?)\s*km\b[\)\]]?""",
+    """\b(\d{1,3})\s*min\b(?:\s*[\(\[·•\-|,/y:]\s*|\s+)(\d{1,4}(?:[.,]\d{1,2})?)\s*(km|m)\b[\)\]]?""",
     RegexOption.IGNORE_CASE
   )
   private val standaloneKmRegex = Regex(
@@ -43,13 +47,15 @@ class OfferParser {
 
   fun isDiDiOfferVisible(rawText: String, orangeAcceptDetected: Boolean = false): Boolean {
     if (rawText.isBlank()) return false
-    val hasHeader = cardHeaderRegex.containsMatchIn(rawText)
-    val hasAccept = acceptRegex.containsMatchIn(rawText) || orangeAcceptDetected
+    val filteredLines = rawText.lines().map { it.trim() }.filter { it.isNotEmpty() && !isOwnOverlayLine(it) }
+    if (filteredLines.isEmpty()) return false
+    val cleanedRaw = filteredLines.joinToString("\n")
+    val hasHeader = cardHeaderRegex.containsMatchIn(cleanedRaw)
+    val hasAccept = acceptRegex.containsMatchIn(cleanedRaw) || orangeAcceptDetected
     if (hasHeader && hasAccept) return true
-    val normalized = normalizeLegLines(rawText.lines().map { it.trim() }.filter { it.isNotEmpty() })
-      .joinToString("\n")
+    val normalized = normalizeLegLines(filteredLines).joinToString("\n")
     val hasLeg = legRegex.containsMatchIn(normalized)
-    val hasFareLike = Regex("""\$?\s*\d{2,4}(?:[.,]\d{2})\b""").containsMatchIn(rawText)
+    val hasFareLike = Regex("""\$?\s*\d{2,4}(?:[.,]\d{2})\b""").containsMatchIn(cleanedRaw)
     return (hasHeader || hasAccept) && hasLeg && hasFareLike
   }
 
@@ -73,7 +79,9 @@ class OfferParser {
       return OfferParseResult.Failure(reason = "No se detectó texto en pantalla", rawText = rawText)
     }
 
-    val allLines = rawText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    val allLines = rawText.lines()
+      .map { it.trim() }
+      .filter { it.isNotEmpty() && !isOwnOverlayLine(it) }
     val cardLines = normalizeLegLines(extractBottomCardLines(allLines))
     val cardText = cardLines.joinToString("\n")
 
@@ -95,7 +103,14 @@ class OfferParser {
       val match = legRegex.find(line)
       if (match != null) {
         val minutes = match.groupValues[1].toIntOrNull()?.takeIf { it in 1..240 }
-        val km = match.groupValues[2].replace(",", ".").toDoubleOrNull()?.takeIf { it > 0.0 && it <= 150.0 }
+        val rawDist = match.groupValues[2].replace(",", ".").toDoubleOrNull()
+        val unit = match.groupValues[3].lowercase()
+        val km = when {
+          rawDist == null -> null
+          unit == "m" && rawDist in 1.0..15_000.0 -> rawDist / 1000.0
+          unit == "km" && rawDist > 0.0 && rawDist <= 150.0 -> rawDist
+          else -> null
+        }
         if (minutes != null && km != null) {
           val address = findAddressAfterLine(cardLines, index)
           legMatches += LegMatch(
@@ -189,7 +204,7 @@ class OfferParser {
     val merged = mutableListOf<String>()
     var i = 0
     val minOnlyTail = Regex(""".*\b\d{1,3}\s*min(?:\s*[\(\[·•\-|,/y:])?\s*$""", RegexOption.IGNORE_CASE)
-    val kmOnlyHead = Regex("""^[\(\[·•\-|,/]?\s*[Il|]?\d{1,3}(?:[.,]\d{1,2})?\s*km\b.*""", RegexOption.IGNORE_CASE)
+    val kmOnlyHead = Regex("""^[\(\[·•\-|,/]?\s*[Il|]?\d{1,4}(?:[.,]\d{1,2})?\s*(?:km|m)\b.*""", RegexOption.IGNORE_CASE)
 
     while (i < lines.size) {
       val current = lines[i]
@@ -240,7 +255,15 @@ class OfferParser {
     val endIndex = if (acceptIndex > startIndex) acceptIndex else lines.lastIndex
 
     return lines.subList(startIndex, (endIndex + 1).coerceAtMost(lines.size))
-      .filterNot { isGlobalMapNoise(it) }
+      .filterNot { isGlobalMapNoise(it) || isOwnOverlayLine(it) }
+  }
+
+  private fun isOwnOverlayLine(line: String): Boolean {
+    val trimmed = line.trim()
+    if (trimmed.isEmpty()) return true
+    if (ownOverlayNoiseRegex.containsMatchIn(trimmed)) return true
+    if (trimmed.contains("Acepta o Nel", ignoreCase = true)) return true
+    return false
   }
 
   private fun isGlobalMapNoise(line: String): Boolean {

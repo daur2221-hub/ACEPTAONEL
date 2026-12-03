@@ -20,6 +20,8 @@ import com.example.domain.model.RuleConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -58,6 +60,10 @@ class ShiftRepository(
   fun observeTodaySummary(): Flow<DaySummaryEntity?> = daySummaryDao.observeDay(todayIso())
 
   fun observeTodayOffers(): Flow<List<OfferEntity>> = offerDao.observeOffersForDay(todayIso())
+
+  fun observeOffersForDay(dateIso: String): Flow<List<OfferEntity>> = offerDao.observeOffersForDay(dateIso)
+
+  fun observeOfferDates(): Flow<List<String>> = offerDao.observeOfferDates()
 
   fun observeAllOffers(): Flow<List<OfferEntity>> = offerDao.observeRecentOffers()
 
@@ -157,6 +163,9 @@ class ShiftRepository(
     settingsStore.updateLastOtaCheckMillis(timestampMillis)
   }
 
+  private val recordOfferMutex = Mutex()
+  private val decisionMutex = Mutex()
+
   // Tracks single unconfirmed suspicious low-distance reads: dedupKey -> (firstReadKm, count)
   private val pendingLowDistanceReads = mutableMapOf<String, Pair<Double, Int>>()
 
@@ -164,7 +173,7 @@ class ShiftRepository(
     offer: OfferInput,
     sourceMethod: String,
     initialDecision: DriverDecision = DriverDecision.PENDING
-  ): Pair<Long, DecisionResult> {
+  ): Pair<Long, DecisionResult> = recordOfferMutex.withLock {
     val now = System.currentTimeMillis()
     val day = ensureTodayDayExists()
     val rules = settingsStore.ruleConfigFlow.first()
@@ -179,7 +188,7 @@ class ShiftRepository(
     val existing = if (initialDecision == DriverDecision.PENDING) {
       recentOffers.firstOrNull { candidate ->
         (now - candidate.timestampMillis) <= OFFER_DEDUP_WINDOW_MS &&
-          isSameOffer(candidate, offer)
+          isSameOffer(candidate, offer, now)
       }
     } else {
       null
@@ -209,7 +218,7 @@ class ShiftRepository(
         rawText = offer.rawText.ifBlank { existing.rawText }
       )
       offerDao.updateOffer(updatedEntity)
-      return existing.id to result
+      return@withLock existing.id to result
     }
 
     val offerId = offerDao.insertOffer(
@@ -240,7 +249,7 @@ class ShiftRepository(
       applyAcceptedOfferToDay(day, mergedOffer, rules.costPerKmMxn)
     }
 
-    return offerId to result
+    return@withLock offerId to result
   }
 
   private fun evaluateWithConfirmation(
@@ -287,19 +296,47 @@ class ShiftRepository(
   }
 
   private fun mergeOffers(existing: OfferEntity, incoming: OfferInput): OfferInput {
+    val existingWasPartialOrMisread = existing.tripKm <= 0.0 ||
+      existing.verdictName == com.example.domain.model.Verdict.PENDIENTE.name ||
+      (existing.pickupKm == null && incoming.pickupKm != null && incoming.tripKm > 0.0)
     val bestTripKm = when {
       incoming.tripKm <= 0.0 -> existing.tripKm
       existing.tripKm >= 2.0 && incoming.tripKm < 2.0 && isSuspiciousLowDistance(incoming) -> existing.tripKm
       else -> incoming.tripKm
     }
+    val bestPickupMin = if (existingWasPartialOrMisread && incoming.tripKm > 0.0) {
+      incoming.pickupMinutes ?: existing.pickupMinutes
+    } else {
+      incoming.pickupMinutes ?: existing.pickupMinutes
+    }
+    val bestPickupKm = if (existingWasPartialOrMisread && incoming.tripKm > 0.0) {
+      incoming.pickupKm ?: existing.pickupKm
+    } else {
+      incoming.pickupKm ?: existing.pickupKm
+    }
+    val bestTripMin = if (existingWasPartialOrMisread && incoming.tripKm > 0.0) {
+      incoming.tripMinutes ?: existing.tripMinutes
+    } else {
+      incoming.tripMinutes ?: existing.tripMinutes
+    }
+    val bestPickupAddr = pickBetterAddress(
+      existingAddr = existing.pickupAddress,
+      incomingAddr = incoming.pickupAddress,
+      preferIncoming = existingWasPartialOrMisread && incoming.tripKm > 0.0
+    )
+    val bestDestAddr = pickBetterAddress(
+      existingAddr = existing.destinationZone,
+      incomingAddr = incoming.destinationZone,
+      preferIncoming = existingWasPartialOrMisread && incoming.tripKm > 0.0
+    )
     return OfferInput(
       fareMxn = incoming.fareMxn,
       tripKm = bestTripKm,
-      pickupMinutes = incoming.pickupMinutes ?: existing.pickupMinutes,
-      pickupKm = incoming.pickupKm ?: existing.pickupKm,
-      tripMinutes = incoming.tripMinutes ?: existing.tripMinutes,
-      pickupAddress = incoming.pickupAddress?.takeIf { it.isNotBlank() } ?: existing.pickupAddress,
-      destinationZone = incoming.destinationZone?.takeIf { it.isNotBlank() } ?: existing.destinationZone,
+      pickupMinutes = bestPickupMin,
+      pickupKm = bestPickupKm,
+      tripMinutes = bestTripMin,
+      pickupAddress = bestPickupAddr,
+      destinationZone = bestDestAddr,
       isRiskZone = existing.isRiskZone || incoming.isRiskZone,
       surgeMultiplier = incoming.surgeMultiplier ?: existing.surgeMultiplier,
       additionalMxn = incoming.additionalMxn,
@@ -308,9 +345,27 @@ class ShiftRepository(
     )
   }
 
-  private fun isSameOffer(existing: OfferEntity, incoming: OfferInput): Boolean {
+  private fun pickBetterAddress(
+    existingAddr: String?,
+    incomingAddr: String?,
+    preferIncoming: Boolean
+  ): String? {
+    val incClean = incomingAddr?.trim()?.takeIf { it.isNotBlank() }
+    val extClean = existingAddr?.trim()?.takeIf { it.isNotBlank() }
+    if (incClean == null) return extClean
+    if (extClean == null) return incClean
+    if (preferIncoming) return incClean
+    return if (incClean.length >= extClean.length - 3) incClean else extClean
+  }
+
+  private fun isSameOffer(existing: OfferEntity, incoming: OfferInput, now: Long): Boolean {
     val sameFare = abs(existing.fareMxn - incoming.fareMxn) < 0.01
     if (!sameFare) return false
+
+    val ageMs = now - existing.timestampMillis
+    if (existing.verdictName == com.example.domain.model.Verdict.PENDIENTE.name && ageMs <= 60_000L) {
+      return true
+    }
 
     val existingPickup = normalizeText(existing.pickupAddress)
     val incomingPickup = normalizeText(incoming.pickupAddress)
@@ -319,26 +374,85 @@ class ShiftRepository(
 
     val pickupCompatible = addressesCompatible(existingPickup, incomingPickup)
     val destCompatible = addressesCompatible(existingDest, incomingDest)
+    if (pickupCompatible && destCompatible) return true
 
-    return pickupCompatible && destCompatible
+    // Handle swapped pickup/destination when Frame 1 missed a meter-unit pickup leg
+    val swappedMatch = (existingPickup.isNotEmpty() && addressesCompatible(existingPickup, incomingDest)) ||
+      (existingDest.isNotEmpty() && addressesCompatible(existingDest, incomingPickup))
+    if (swappedMatch) return true
+
+    // Inside active 45s countdown window, allow minor leg-time match or incomplete trip distance to merge
+    if (ageMs <= ACTIVE_COUNTDOWN_WINDOW_MS) {
+      if (existing.tripKm <= 0.0 || incoming.tripKm <= 0.0) return true
+      val pickupMinClose = existing.pickupMinutes != null &&
+        incoming.pickupMinutes != null &&
+        abs(existing.pickupMinutes - incoming.pickupMinutes) <= 1
+      val tripMinClose = existing.tripMinutes != null &&
+        incoming.tripMinutes != null &&
+        abs(existing.tripMinutes - incoming.tripMinutes) <= 1
+      if (pickupMinClose && tripMinClose) return true
+    }
+
+    return false
   }
 
   private fun addressesCompatible(a: String, b: String): Boolean {
     if (a.isEmpty() || b.isEmpty()) return true
     if (a == b || a.contains(b) || b.contains(a)) return true
-    val tokensA = a.split(' ').filter { it.length >= 3 }.toSet()
-    val tokensB = b.split(' ').filter { it.length >= 3 }.toSet()
-    if (tokensA.isEmpty() || tokensB.isEmpty()) return a == b
-    val shared = tokensA.intersect(tokensB).size
-    val union = tokensA.union(tokensB).size
-    return shared.toDouble() / union.toDouble() >= 0.5
+    val tokensA = meaningfulTokens(a)
+    val tokensB = meaningfulTokens(b)
+    if (tokensA.isEmpty() || tokensB.isEmpty()) return true
+
+    var fuzzyMatches = 0
+    for (tA in tokensA) {
+      if (tokensB.any { tB -> tokensFuzzyEqual(tA, tB) }) {
+        fuzzyMatches++
+      }
+    }
+    if (fuzzyMatches == 0) return false
+    val minSize = minOf(tokensA.size, tokensB.size).coerceAtLeast(1)
+    return fuzzyMatches.toDouble() / minSize.toDouble() >= 0.4
+  }
+
+  private fun meaningfulTokens(normalized: String): Set<String> {
+    return normalized.split(' ')
+      .filter { it.length >= 3 && it !in ADDRESS_STOP_WORDS }
+      .toSet()
+  }
+
+  private fun tokensFuzzyEqual(a: String, b: String): Boolean {
+    if (a == b) return true
+    val minLen = minOf(a.length, b.length)
+    if (minLen >= 4 && (a.startsWith(b) || b.startsWith(a))) return true
+    val maxDist = when {
+      minLen >= 7 -> 2
+      minLen >= 4 -> 1
+      else -> 0
+    }
+    if (maxDist == 0) return false
+    return levenshteinDistance(a, b) <= maxDist
+  }
+
+  private fun levenshteinDistance(a: String, b: String): Int {
+    if (a == b) return 0
+    if (a.isEmpty()) return b.length
+    if (b.isEmpty()) return a.length
+    val prev = IntArray(b.length + 1) { it }
+    val curr = IntArray(b.length + 1)
+    for (i in 1..a.length) {
+      curr[0] = i
+      for (j in 1..b.length) {
+        val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+        curr[j] = minOf(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost)
+      }
+      for (j in prev.indices) prev[j] = curr[j]
+    }
+    return prev[b.length]
   }
 
   private fun buildConfirmationKey(dateIso: String, offer: OfferInput): String {
     val fareKey = String.format(Locale.US, "%.2f", offer.fareMxn)
-    val pKey = normalizeText(offer.pickupAddress)
-    val dKey = normalizeText(offer.destinationZone)
-    return "$dateIso|$fareKey|$pKey|$dKey"
+    return "$dateIso|$fareKey"
   }
 
   private fun normalizeText(value: String?): String {
@@ -353,23 +467,29 @@ class ShiftRepository(
 
   companion object {
     private const val OFFER_DEDUP_WINDOW_MS = 90_000L
+    private const val ACTIVE_COUNTDOWN_WINDOW_MS = 45_000L
+    private val ADDRESS_STOP_WORDS = setOf(
+      "col", "colonia", "calle", "av", "avenida", "blvd", "boulevard", "calz", "calzada",
+      "sn", "san", "sta", "santa", "de", "del", "la", "el", "los", "las", "no", "num",
+      "mz", "lt", "fracc", "estado", "mexico", "edomex", "cdmx", "cp"
+    )
   }
 
-  suspend fun recordDriverDecision(offerId: Long, decision: DriverDecision) {
-    val offer = offerDao.getOfferById(offerId) ?: return
+  suspend fun recordDriverDecision(offerId: Long, decision: DriverDecision): Boolean = decisionMutex.withLock {
+    val offer = offerDao.getOfferById(offerId) ?: return@withLock false
     val previousDecision = runCatching { DriverDecision.valueOf(offer.driverDecisionName) }
       .getOrDefault(DriverDecision.PENDING)
-    if (previousDecision == decision) return
+    if (previousDecision == decision) return@withLock false
 
     offerDao.updateDecision(offerId, decision.name)
-    val day = daySummaryDao.getDay(offer.dateIso) ?: return
+    val day = daySummaryDao.getDay(offer.dateIso) ?: return@withLock true
     val profile = settingsStore.driverProfileFlow.first()
     val costPerKm = profile.estimatedCostPerKm
     val totalKm = offer.tripKm + (offer.pickupKm ?: 0.0)
+    val estDuration = (offer.tripMinutes ?: ((offer.tripKm * 3.0).toInt().coerceAtLeast(8))) +
+      (offer.pickupMinutes ?: 3)
 
     if (decision == DriverDecision.ACCEPTED && previousDecision != DriverDecision.ACCEPTED) {
-      val estDuration = (offer.tripMinutes ?: ((offer.tripKm * 3.0).toInt().coerceAtLeast(8))) +
-        (offer.pickupMinutes ?: 3)
       val estGas = totalKm * costPerKm
       val estLiters = if (profile.gasPricePerLiterMxn > 0) estGas / profile.gasPricePerLiterMxn else 0.0
       daySummaryDao.upsertDay(
@@ -395,10 +515,16 @@ class ShiftRepository(
           tripsCount = (day.tripsCount - 1).coerceAtLeast(0),
           realKm = (day.realKm - totalKm).coerceAtLeast(0.0),
           gasSpentMxn = (day.gasSpentMxn - estGas).coerceAtLeast(0.0),
-          gasLitersUsed = (day.gasLitersUsed - estLiters).coerceAtLeast(0.0)
+          gasLitersUsed = (day.gasLitersUsed - estLiters).coerceAtLeast(0.0),
+          durationMinutes = if (day.shiftActive) {
+            day.durationMinutes
+          } else {
+            (day.durationMinutes - estDuration).coerceAtLeast(0)
+          }
         )
       )
     }
+    return@withLock true
   }
 
   private suspend fun applyAcceptedOfferToDay(day: DaySummaryEntity, offer: OfferInput, costPerKm: Double) {
