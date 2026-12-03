@@ -27,8 +27,6 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.TwoWheeler
 import androidx.compose.material.icons.filled.WarningAmber
-import androidx.compose.material.icons.outlined.EditNote
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -60,7 +58,6 @@ import com.example.domain.model.DriverDecision
 import com.example.domain.model.DriverProfile
 import com.example.domain.model.RuleConfig
 import com.example.service.OverlayUiState
-import com.example.ui.components.ManualOfferDialogContent
 import com.example.ui.components.VerdictBadge
 import com.example.ui.components.formatMxn
 import com.example.ui.overlay.verdictColor
@@ -86,7 +83,6 @@ fun TodayScreen(
   otaState: OtaUiState,
   rejectionStreak: Int,
   permissions: SystemPermissionsState,
-  parseErrorMessage: String?,
   onStartShift: () -> Unit,
   onStopShift: () -> Unit,
   onStartOtaUpdate: () -> Unit,
@@ -95,11 +91,8 @@ fun TodayScreen(
   onRequestOverlay: () -> Unit,
   onRequestBattery: () -> Unit,
   onRequestAccessibility: () -> Unit,
-  onEvaluateManual: (fare: Double, km: Double, pickupMin: Int, tripMin: Int?, dest: String?) -> Unit,
-  onRecordDecision: (Long, DriverDecision) -> Unit,
-  onClearParseError: () -> Unit
+  onRecordDecision: (Long, DriverDecision) -> Unit
 ) {
-  var showManualDialog by remember { mutableStateOf(false) }
   val scrollState = rememberScrollState()
   val coroutineScope = rememberCoroutineScope()
   var permissionsCardY by remember { mutableStateOf(0) }
@@ -459,8 +452,11 @@ fun TodayScreen(
             val perKmLabel = lastDecision.effectivePerKmMxn?.let {
               "$${String.format(Locale.US, "%.1f", it)}/km"
             } ?: "$/km no disponible"
+            val profitLabel = lastDecision.estimatedProfitMxn?.let {
+              "Ganancia est. ${formatMxn(it)}"
+            } ?: "Ganancia no disponible"
             Text(
-              text = "${formatMxn(lastOffer.fareMxn)} · $kmLabel · $perKmLabel · Ganancia est. ${formatMxn(lastDecision.estimatedProfitMxn)}",
+              text = "${formatMxn(lastOffer.fareMxn)} · $kmLabel · $perKmLabel · $profitLabel",
               style = MaterialTheme.typography.labelLarge
             )
             Spacer(Modifier.height(4.dp))
@@ -488,18 +484,6 @@ fun TodayScreen(
             }
           }
         }
-      }
-
-      // Quick Manual Entry (Hoy stays clean without OCR debug text)
-      OutlinedButton(
-        onClick = { showManualDialog = true },
-        modifier = Modifier
-          .fillMaxWidth()
-          .testTag("today_manual_offer_button")
-      ) {
-        Icon(Icons.Outlined.EditNote, contentDescription = null)
-        Spacer(Modifier.width(6.dp))
-        Text("Evaluar viaje manual")
       }
 
       // System Permissions Checklist
@@ -548,43 +532,6 @@ fun TodayScreen(
         }
       }
     }
-  }
-
-  if (showManualDialog) {
-    AlertDialog(
-      onDismissRequest = { showManualDialog = false },
-      confirmButton = {},
-      text = {
-        ManualOfferDialogContent(
-          onDismiss = { showManualDialog = false },
-          onEvaluate = { fare, km, pickupMin, tripMin, dest ->
-            onEvaluateManual(fare, km, pickupMin, tripMin, dest)
-            showManualDialog = false
-          }
-        )
-      }
-    )
-  }
-
-  if (parseErrorMessage != null) {
-    AlertDialog(
-      onDismissRequest = onClearParseError,
-      title = { Text("No se pudo leer la oferta") },
-      text = { Text("$parseErrorMessage. Puedes ingresar tarifa, km y recogida manualmente.") },
-      confirmButton = {
-        Button(onClick = {
-          onClearParseError()
-          showManualDialog = true
-        }) {
-          Text("Entrada manual")
-        }
-      },
-      dismissButton = {
-        TextButton(onClick = onClearParseError) {
-          Text("Cerrar")
-        }
-      }
-    )
   }
 }
 

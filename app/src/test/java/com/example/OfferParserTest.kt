@@ -143,4 +143,83 @@ class OfferParserTest {
       parser.offerFingerprint(frame2.offer)
     )
   }
+
+  @Test
+  fun `parses two-digit trip km across split lines, OCR I or l or pipe confusion, and standalone leg-2 km`() {
+    // 1) Split line between min and (10.2 km)
+    val splitLine = """
+      Moto
+      $70.10
+      6 min · 1.8 km
+      Av. Insurgentes Sur 500
+      28 min
+      (10.2 km)
+      Calz. de Tlalpan 1200
+      Aceptar
+    """.trimIndent()
+    val res1 = parser.parse(splitLine) as OfferParseResult.Success
+    assertEquals(28, res1.offer.tripMinutes)
+    assertEquals(10.2, res1.offer.tripKm, 0.01)
+
+    // 2) OCR reads leading '1' as '|', 'l', or with space: "|0.2 km", "l1.6 km", "1 0.2 km"
+    val pipeConfused = parser.parse(
+      """
+      Moto
+      $70.10
+      6 min · 1.8 km
+      Av. Insurgentes Sur 500
+      28 min · |0.2 km
+      Calz. de Tlalpan 1200
+      Aceptar
+      """.trimIndent()
+    ) as OfferParseResult.Success
+    assertEquals(10.2, pipeConfused.offer.tripKm, 0.01)
+
+    val lowercaseLConfused = parser.parse(
+      """
+      Moto
+      $73.90
+      6 min · 1.8 km
+      Av. Insurgentes Sur 500
+      30 min (l1.6 km)
+      Calz. de Tlalpan 1200
+      Aceptar
+      """.trimIndent()
+    ) as OfferParseResult.Success
+    assertEquals(11.6, lowercaseLConfused.offer.tripKm, 0.01)
+
+    val spacedOne = parser.parse(
+      """
+      Moto
+      $70.10
+      6 min · 1.8 km
+      Av. Insurgentes Sur 500
+      28 min · 1 0.2 km
+      Calz. de Tlalpan 1200
+      Aceptar
+      """.trimIndent()
+    ) as OfferParseResult.Success
+    assertEquals(10.2, spacedOne.offer.tripKm, 0.01)
+
+    // 3) Missing "min" label on leg 2 still rescues standalone 10.2 km
+    val missingMinOnLeg2 = parser.parse(
+      """
+      Moto
+      $70.10
+      6 min · 1.8 km
+      Av. Insurgentes Sur 500
+      10.2 km
+      Calz. de Tlalpan 1200
+      Aceptar
+      """.trimIndent()
+    ) as OfferParseResult.Success
+    assertEquals(10.2, missingMinOnLeg2.offer.tripKm, 0.01)
+
+    // 4) Fingerprint excludes tripKm so 0.2 km -> 10.2 km resolves as same offer
+    val badFirstRead = pipeConfused.offer.copy(tripKm = 0.2)
+    assertEquals(
+      parser.offerFingerprint(badFirstRead),
+      parser.offerFingerprint(pipeConfused.offer)
+    )
+  }
 }

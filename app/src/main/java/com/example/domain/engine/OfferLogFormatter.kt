@@ -82,14 +82,16 @@ object OfferLogFormatter {
           } else {
             "$/km s/d"
           }
-          val totalMin = offer.tripMinutes?.takeIf { it > 0 }?.let { tMin ->
+          val totalMin = offer.tripMinutes?.takeIf { it > 0 && offer.tripKm > 0.0 }?.let { tMin ->
             tMin + (offer.pickupMinutes ?: 0)
           }
           val hourlyPart = totalMin?.takeIf { it > 0 }?.let { mins ->
             val h = offer.fareMxn / (mins / 60.0)
             " | $${h.roundToInt()}/h"
           }.orEmpty()
-          val profitText = "$${String.format(Locale.US, "%.1f", offer.estimatedProfitMxn)}"
+          val profitText = offer.estimatedProfitMxn?.let {
+            "$${String.format(Locale.US, "%.1f", it)}"
+          } ?: "s/d"
           val verdictLabel = runCatching { Verdict.valueOf(offer.verdictName).labelEs }
             .getOrDefault(offer.verdictName)
 

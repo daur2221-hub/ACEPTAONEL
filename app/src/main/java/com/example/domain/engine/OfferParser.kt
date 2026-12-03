@@ -17,17 +17,11 @@ sealed interface OfferParseResult {
 /**
  * Pure on-device parser & detector for verified DiDi Conductor bottom-card offers in Mexico (MXN).
  *
- * Verified real offer layout (bottom card over map):
- * - Top of card: "Moto" / "Express" / "Taxi" label
- * - Large fare alone (e.g. "88.60" or "$88.60", with NO "Tarifa" prefix)
- * - Optional extra line: "3.22 de tarifa base dinámica" / "$16.00 adicionales" (extra money, not fare or multiplier)
- * - Rating/trips line: "5.00 · 10 viajes" (ignored)
- * - Pickup line: "6 min (1.8 km)" or "6 min · 1.8 km" followed by pickup address
- * - Trip line: "28 min (14.4 km)" or "28 min · 14.4 km" followed by destination address
- * - Optional "Zona de riesgo" tag near destination
- * - Bottom CTA button: "Aceptar"
- *
- * Ignores top-of-screen map text ("Rechazo permitido", "$239.81", map surge "1.2X"/"1.4X"/"2.0X", banners).
+ * Handles:
+ * - Split OCR leg lines ("28 min\n(10.2 km)")
+ * - Leading '1' OCR drops/substitutions in two-digit km ("|0.2 km", "l1.6 km", "I0.2 km", "1 0.2 km")
+ * - Single-leg fallback when pickup leg matches and trip leg omits "min" ("10.2 km")
+ * - Ignores top-of-screen map text ("Rechazo permitido", "$239.81", map surge "1.2X", ratings "5.00 · 10 viajes")
  */
 class OfferParser {
 
@@ -39,7 +33,11 @@ class OfferParser {
   private val riskZoneRegex = Regex("""\bzona\s+(?:de\s+)?riesgo\b""", RegexOption.IGNORE_CASE)
   private val ratingTripsRegex = Regex("""\bviajes?\b|[★☆]""", RegexOption.IGNORE_CASE)
   private val legRegex = Regex(
-    """(\d+)\s*min(?:\s*[\(\[·•\-|,/y]?\s*|\s+)(\d+(?:[.,]\d{1,2})?)\s*km\s*[\)\]]?""",
+    """\b(\d{1,3})\s*min\b(?:\s*[\(\[·•\-|,/y:]\s*|\s+)(\d{1,3}(?:[.,]\d{1,2})?)\s*km\b[\)\]]?""",
+    RegexOption.IGNORE_CASE
+  )
+  private val standaloneKmRegex = Regex(
+    """[\(\[]?\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*km\b[\)\]]?""",
     RegexOption.IGNORE_CASE
   )
 
@@ -48,18 +46,22 @@ class OfferParser {
     val hasHeader = cardHeaderRegex.containsMatchIn(rawText)
     val hasAccept = acceptRegex.containsMatchIn(rawText) || orangeAcceptDetected
     if (hasHeader && hasAccept) return true
-    // Allow fallback when card header is visible alongside at least one leg line & amount
-    val hasLeg = legRegex.containsMatchIn(rawText)
+    val normalized = normalizeLegLines(rawText.lines().map { it.trim() }.filter { it.isNotEmpty() })
+      .joinToString("\n")
+    val hasLeg = legRegex.containsMatchIn(normalized)
     val hasFareLike = Regex("""\$?\s*\d{2,4}(?:[.,]\d{2})\b""").containsMatchIn(rawText)
     return (hasHeader || hasAccept) && hasLeg && hasFareLike
   }
 
+  /**
+   * Stable dedup fingerprint based on fare + normalized pickup + normalized destination + risk zone
+   * (tripKm is excluded from the fingerprint key so corrected re-reads update the same offer).
+   */
   fun offerFingerprint(offer: OfferInput): String {
     val fareKey = String.format(java.util.Locale.US, "%.2f", offer.fareMxn)
     val pickupKey = normalizeAddress(offer.pickupAddress)
     val destKey = normalizeAddress(offer.destinationZone)
-    val tripKmKey = String.format(java.util.Locale.US, "%.1f", offer.tripKm)
-    return "$fareKey|$tripKmKey|$pickupKey|$destKey|${offer.isRiskZone}"
+    return "$fareKey|$pickupKey|$destKey|${offer.isRiskZone}"
   }
 
   fun parse(
@@ -72,7 +74,7 @@ class OfferParser {
     }
 
     val allLines = rawText.lines().map { it.trim() }.filter { it.isNotEmpty() }
-    val cardLines = extractBottomCardLines(allLines)
+    val cardLines = normalizeLegLines(extractBottomCardLines(allLines))
     val cardText = cardLines.joinToString("\n")
 
     val hasCardMarkers = isDiDiOfferVisible(rawText, orangeAcceptDetected)
@@ -92,8 +94,8 @@ class OfferParser {
     cardLines.forEachIndexed { index, line ->
       val match = legRegex.find(line)
       if (match != null) {
-        val minutes = match.groupValues[1].toIntOrNull()
-        val km = match.groupValues[2].replace(",", ".").toDoubleOrNull()
+        val minutes = match.groupValues[1].toIntOrNull()?.takeIf { it in 1..240 }
+        val km = match.groupValues[2].replace(",", ".").toDoubleOrNull()?.takeIf { it > 0.0 && it <= 150.0 }
         if (minutes != null && km != null) {
           val address = findAddressAfterLine(cardLines, index)
           legMatches += LegMatch(
@@ -107,14 +109,37 @@ class OfferParser {
     }
 
     val pickupLeg = legMatches.getOrNull(0)
-    val tripLeg = legMatches.getOrNull(1)
+    var tripLeg = legMatches.getOrNull(1)
 
-    val pickupMinutes = pickupLeg?.minutes
-      ?: extractInt(cardText, config.pickupMinutesPattern)
+    // Rescue second leg if pickup matched cleanly and destination line dropped "min" (only "10.2 km")
+    if (tripLeg == null && pickupLeg != null) {
+      for (idx in (pickupLeg.lineIndex + 1) until cardLines.size) {
+        val kmMatch = standaloneKmRegex.find(cardLines[idx])
+        if (kmMatch != null) {
+          val rescuedKm = kmMatch.groupValues[1].replace(",", ".").toDoubleOrNull()
+            ?.takeIf { it > 0.0 && it <= 150.0 }
+          if (rescuedKm != null) {
+            val destAddr = findAddressAfterLine(cardLines, idx)
+            val fallbackTripMin = extractInt(cardLines[idx], """\b(\d{1,3})\s*min\b""")
+              ?.takeIf { it in 1..240 }
+            tripLeg = LegMatch(
+              lineIndex = idx,
+              minutes = fallbackTripMin ?: 0,
+              km = rescuedKm,
+              address = destAddr
+            )
+            break
+          }
+        }
+      }
+    }
+
+    val pickupMinutes = (pickupLeg?.minutes ?: extractInt(cardText, config.pickupMinutesPattern))
+      ?.takeIf { it in 1..90 }
     val pickupKm = pickupLeg?.km
       ?: extractDouble(cardText, config.pickupKmPattern)
-    val tripMinutes = tripLeg?.minutes
-      ?: extractInt(cardText, config.tripMinutesPattern)
+    val tripMinutes = (tripLeg?.minutes?.takeIf { it > 0 } ?: extractInt(cardText, config.tripMinutesPattern))
+      ?.takeIf { it in 1..240 }
     val tripKm = tripLeg?.km
       ?: if (legMatches.isEmpty()) extractDouble(cardText, config.tripKmPattern) else null
 
@@ -137,15 +162,13 @@ class OfferParser {
       )
     }
 
-    // Do NOT discard an offer when one field (e.g. pickup min/km or trip min/km) is missing.
-    // Missing tripKm stays 0.0 so DecisionEngine marks $/km unavailable and lets other rules decide.
     return OfferParseResult.Success(
       OfferInput(
         fareMxn = fare,
         tripKm = (tripKm ?: 0.0).coerceAtLeast(0.0),
-        pickupMinutes = pickupMinutes?.takeIf { it > 0 },
+        pickupMinutes = pickupMinutes,
         pickupKm = pickupKm?.takeIf { it >= 0.0 },
-        tripMinutes = tripMinutes?.takeIf { it > 0 },
+        tripMinutes = tripMinutes,
         pickupAddress = pickupAddress,
         destinationZone = destinationAddress,
         isRiskZone = isRiskZone,
@@ -155,6 +178,47 @@ class OfferParser {
         rawText = rawText
       )
     )
+  }
+
+  /**
+   * Merges split OCR lines like "28 min" + "(10.2 km)" and fixes OCR drops/substitutions
+   * of leading '1' in two-digit km distances ("|0.2 km" -> "10.2 km", "l1.6 km" -> "11.6 km", "1 0.2 km" -> "10.2 km").
+   */
+  private fun normalizeLegLines(lines: List<String>): List<String> {
+    if (lines.isEmpty()) return emptyList()
+    val merged = mutableListOf<String>()
+    var i = 0
+    val minOnlyTail = Regex(""".*\b\d{1,3}\s*min(?:\s*[\(\[·•\-|,/y:])?\s*$""", RegexOption.IGNORE_CASE)
+    val kmOnlyHead = Regex("""^[\(\[·•\-|,/]?\s*[Il|]?\d{1,3}(?:[.,]\d{1,2})?\s*km\b.*""", RegexOption.IGNORE_CASE)
+
+    while (i < lines.size) {
+      val current = lines[i]
+      val next = lines.getOrNull(i + 1)
+      val combined = if (next != null && minOnlyTail.matches(current) && kmOnlyHead.matches(next)) {
+        i += 2
+        "$current $next"
+      } else {
+        i += 1
+        current
+      }
+      merged += repairOcrDistanceDigits(combined)
+    }
+    return merged
+  }
+
+  private fun repairOcrDistanceDigits(line: String): String {
+    var repaired = line
+    // Fix glued I / l / | right before a decimal distance (e.g. "|0.2 km", "(l1.6 km)", "I0.2 km")
+    repaired = repaired.replace(
+      Regex("""(?<=[\s(\[·•,\-/])([Il|])(?=\d[.,]\d{1,2}\s*km\b)""", RegexOption.IGNORE_CASE),
+      "1"
+    )
+    // Fix spaced single '1' before 0.x or 1.x km after "min" (e.g. "28 min · 1 0.2 km" -> "28 min · 10.2 km")
+    repaired = repaired.replace(
+      Regex("""(\bmin\b[^0-9\n]*?)\b1\s+([01][.,]\d{1,2}\s*km\b)""", RegexOption.IGNORE_CASE),
+      "$11$2"
+    )
+    return repaired
   }
 
   /**
@@ -205,7 +269,6 @@ class OfferParser {
     val standaloneDecimalFareRegex = Regex("""^\$?\s*(\d{2,4}[.,]\d{2})\s*(?:mxn)?$""", RegexOption.IGNORE_CASE)
     val standaloneIntFareRegex = Regex("""^\$\s*(\d{2,4})\s*(?:mxn)?$""", RegexOption.IGNORE_CASE)
 
-    // Pass 1: Prefer standalone fare lines (e.g. "88.60" or "$88.60") inside the card
     for (line in lines) {
       if (isCardNonFareLine(line)) continue
       val match = standaloneDecimalFareRegex.find(line) ?: standaloneIntFareRegex.find(line)
@@ -217,7 +280,6 @@ class OfferParser {
       }
     }
 
-    // Pass 2: Regex configured with $ sign (ignoring breakdown and rating/trips lines)
     if (explicitDollarRegex != null) {
       for (line in lines) {
         if (isCardNonFareLine(line)) continue
@@ -243,7 +305,7 @@ class OfferParser {
     for (i in (startIndex + 1) until minOf(lines.size, startIndex + 4)) {
       val candidate = lines[i]
       val lower = candidate.lowercase()
-      if (legRegex.containsMatchIn(candidate)) break
+      if (legRegex.containsMatchIn(candidate) || standaloneKmRegex.matches(candidate)) break
       if (acceptRegex.containsMatchIn(candidate) || lower == "rechazar" || lower == "ver más") break
       if (cardHeaderRegex.matches(candidate)) break
       if (candidate.startsWith("$")) continue

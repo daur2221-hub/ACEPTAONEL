@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -25,6 +26,9 @@ interface OfferDao {
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertOffer(offer: OfferEntity): Long
+
+  @Update
+  suspend fun updateOffer(offer: OfferEntity)
 
   @Query("UPDATE offers SET driverDecisionName = :decisionName WHERE id = :offerId")
   suspend fun updateDecision(offerId: Long, decisionName: String)

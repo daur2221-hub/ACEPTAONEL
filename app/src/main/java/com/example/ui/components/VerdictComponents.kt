@@ -15,7 +15,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -23,12 +22,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -142,108 +135,6 @@ fun RuleToggleHeader(
       ),
       modifier = Modifier.testTag(testTag)
     )
-  }
-}
-
-/**
- * Slider & chip-based manual offer entry (never free text fields for numeric values).
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun ManualOfferDialogContent(
-  onDismiss: () -> Unit,
-  onEvaluate: (fare: Double, km: Double, pickupMinutes: Int, tripMinutes: Int?, destination: String?) -> Unit
-) {
-  var fare by remember { mutableFloatStateOf(42f) }
-  var km by remember { mutableFloatStateOf(4.5f) }
-  var pickupMin by remember { mutableIntStateOf(4) }
-  var tripMinOption by remember { mutableStateOf<Int?>(15) }
-  var destination by remember { mutableStateOf("") }
-
-  Column(
-    verticalArrangement = Arrangement.spacedBy(10.dp),
-    modifier = Modifier.fillMaxWidth()
-  ) {
-    Text("Evaluar oferta manual", style = MaterialTheme.typography.headlineSmall)
-    Text(
-      "Ingresa los datos con deslizadores y opciones rápidas (sin teclado numérico).",
-      style = MaterialTheme.typography.bodyMedium,
-      color = MaterialTheme.colorScheme.onSurfaceVariant
-    )
-
-    SliderWithValue(
-      label = "Tarifa ofrecida",
-      valueText = "$${fare.roundToInt()} MXN",
-      value = fare,
-      onValueChange = { fare = it },
-      valueRange = 12f..300f
-    )
-
-    SliderWithValue(
-      label = "Distancia del viaje",
-      valueText = "${String.format(Locale.US, "%.1f", km)} km",
-      value = km,
-      onValueChange = { km = it },
-      valueRange = 0.5f..30f
-    )
-
-    Text("Minutos de recogida", style = MaterialTheme.typography.labelLarge)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      listOf(2, 3, 5, 7, 10, 15).forEach { min ->
-        FilterChip(
-          selected = pickupMin == min,
-          onClick = { pickupMin = min },
-          label = { Text("$min min") }
-        )
-      }
-    }
-
-    Text("Duración del viaje (opcional)", style = MaterialTheme.typography.labelLarge)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      FilterChip(
-        selected = tripMinOption == null,
-        onClick = { tripMinOption = null },
-        label = { Text("Sin dato") }
-      )
-      listOf(10, 15, 20, 30, 40).forEach { min ->
-        FilterChip(
-          selected = tripMinOption == min,
-          onClick = { tripMinOption = min },
-          label = { Text("$min min") }
-        )
-      }
-    }
-
-    OutlinedTextField(
-      value = destination,
-      onValueChange = { destination = it },
-      label = { Text("Zona / colonia destino (opcional)") },
-      singleLine = true,
-      modifier = Modifier.fillMaxWidth()
-    )
-
-    Spacer(Modifier.height(4.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-      OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
-        Text("Cancelar")
-      }
-      Button(
-        onClick = {
-          onEvaluate(
-            fare.roundToInt().toDouble(),
-            (km * 10.0).roundToInt() / 10.0,
-            pickupMin,
-            tripMinOption,
-            destination.trim().ifBlank { null }
-          )
-        },
-        modifier = Modifier
-          .weight(1f)
-          .testTag("manual_evaluate_button")
-      ) {
-        Text("Evaluar")
-      }
-    }
   }
 }
 

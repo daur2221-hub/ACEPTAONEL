@@ -8,6 +8,7 @@ import com.example.domain.model.PickupLimitMode
 import com.example.domain.model.RuleConfig
 import com.example.domain.model.Verdict
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -121,7 +122,7 @@ class DecisionEngineTest {
     val good = engine.evaluate(OfferInput(fareMxn = 50.0, tripKm = 4.0, pickupKm = 1.0), rules)
     assertEquals(Verdict.ACEPTA, good.verdict)
     assertEquals(12.5, good.effectivePerKmMxn!!, 0.01)
-    assertEquals(46.0, good.estimatedProfitMxn, 0.01)
+    assertEquals(46.0, good.estimatedProfitMxn!!, 0.01)
   }
 
   @Test
@@ -141,7 +142,7 @@ class DecisionEngineTest {
     assertEquals(48.50 / 6.8, case1.effectivePerKmMxn!!, 0.001)
     assertTrue(case1.reason.startsWith("$7.1/km"))
     // Profit = 48.50 - (6.8 + 3.0) * 0.70 = 41.64
-    assertEquals(48.50 - 9.8 * 0.70, case1.estimatedProfitMxn, 0.001)
+    assertEquals(48.50 - 9.8 * 0.70, case1.estimatedProfitMxn!!, 0.001)
 
     // $38.00 / 11.5 km trip = $3.3/km -> NEL
     val case2 = engine.evaluate(
@@ -163,23 +164,28 @@ class DecisionEngineTest {
   }
 
   @Test
-  fun `zero or missing trip km yields unavailable per km and lets other rules decide`() {
+  fun `zero or missing trip km yields PENDIENTE and never invents profit or gives ACEPTA or SIN_REGLA`() {
     val perKmOnly = allOffRules.copy(minPerKmEnabled = true, minPerKmMxn = 6.0)
-    val sinRegla = engine.evaluate(
+    val pending = engine.evaluate(
       OfferInput(fareMxn = 45.0, tripKm = 0.0, pickupKm = 2.0),
       perKmOnly
     )
-    assertNull(sinRegla.effectivePerKmMxn)
-    assertEquals(Verdict.SIN_REGLA, sinRegla.verdict)
+    assertNull(pending.effectivePerKmMxn)
+    assertNull(pending.effectiveHourlyMxn)
+    assertNull(pending.estimatedProfitMxn)
+    assertEquals(Verdict.PENDIENTE, pending.verdict)
+    assertEquals("No se pudo leer la distancia del viaje", pending.reason)
 
     val withMinFare = perKmOnly.copy(minFareEnabled = true, minFareMxn = 20.0)
-    val acceptedByFare = engine.evaluate(
+    val alsoPending = engine.evaluate(
       OfferInput(fareMxn = 45.0, tripKm = 0.0, pickupKm = 2.0),
       withMinFare
     )
-    assertNull(acceptedByFare.effectivePerKmMxn)
-    assertEquals(Verdict.ACEPTA, acceptedByFare.verdict)
-    assertTrue(acceptedByFare.reason.contains("$/km no disponible"))
+    assertNull(alsoPending.effectivePerKmMxn)
+    assertNull(alsoPending.effectiveHourlyMxn)
+    assertNull(alsoPending.estimatedProfitMxn)
+    assertEquals(Verdict.PENDIENTE, alsoPending.verdict)
+    assertFalse(alsoPending.reason.contains("Sin reglas"))
   }
 
   @Test

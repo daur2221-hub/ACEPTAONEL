@@ -168,7 +168,6 @@ private fun AceptaONelRoot(
   val otaState by mainViewModel.otaState.collectAsStateWithLifecycle()
   val rejectionStreak by mainViewModel.rejectionStreak.collectAsStateWithLifecycle()
   val billingMessage by mainViewModel.billingMessage.collectAsStateWithLifecycle()
-  val parseErrorMessage by mainViewModel.parseErrorMessage.collectAsStateWithLifecycle()
 
   val currentProfile = profile
   if (currentProfile == null) {
@@ -312,7 +311,7 @@ private fun AceptaONelRoot(
         mainViewModel.onShiftStartedInDb()
         ShiftCaptureService.startFallbackMode(context, CaptureMethod.AUTOMATIC)
         scope.launch {
-          snackbarHostState.showSnackbar("Pantalla compartida cancelada. Usando modo respaldo / entrada manual.")
+          snackbarHostState.showSnackbar("Pantalla compartida cancelada. Reiníciala desde la burbuja para capturar ofertas.")
         }
         onMinimizeApp()
       } else {
@@ -501,7 +500,6 @@ private fun AceptaONelRoot(
                 otaState = otaState,
                 rejectionStreak = rejectionStreak,
                 permissions = permissionsState,
-                parseErrorMessage = parseErrorMessage,
                 onStartShift = ::handleStartShift,
                 onStopShift = ::handleStopShift,
                 onStartOtaUpdate = ::handleStartOtaUpdate,
@@ -510,13 +508,9 @@ private fun AceptaONelRoot(
                 onRequestOverlay = ::requestOverlayPermission,
                 onRequestBattery = ::requestBatteryOptimizationExemption,
                 onRequestAccessibility = ::requestAccessibilitySettings,
-                onEvaluateManual = { fare, km, pickupMin, tripMin, dest ->
-                  mainViewModel.evaluateManualOffer(fare, km, pickupMin, tripMin, dest)
-                },
                 onRecordDecision = { id, decision ->
                   mainViewModel.recordDecision(id, decision)
-                },
-                onClearParseError = { mainViewModel.clearParseError() }
+                }
               )
             }
 

@@ -126,7 +126,7 @@ fun OffersScreen(
           Text("Sin ofertas registradas hoy", style = MaterialTheme.typography.titleLarge)
           Spacer(Modifier.height(4.dp))
           Text(
-            "Cuando aparezca una oferta de DiDi o evalúes una manualmente, aparecerá aquí con su veredicto.",
+            "Cuando aparezca una oferta de DiDi en pantalla, aparecerá aquí con su veredicto.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
           )
@@ -236,8 +236,11 @@ private fun OfferItemCard(
       } else {
         "$/km no disponible"
       }
+      val profitText = offer.estimatedProfitMxn?.let {
+        "Ganancia est.: ${formatMxn(it)}"
+      } ?: "Ganancia est.: s/d"
       Text(
-        text = "Ganancia est.: ${formatMxn(offer.estimatedProfitMxn)} · $perKmText · ${offer.sourceMethod}" +
+        text = "$profitText · $perKmText · ${offer.sourceMethod}" +
           (offer.surgeMultiplier?.let { " · ${it}x" } ?: ""),
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant

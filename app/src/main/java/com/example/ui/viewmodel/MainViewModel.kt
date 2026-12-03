@@ -12,7 +12,6 @@ import com.example.data.local.OfferEntity
 import com.example.domain.engine.OfferParseResult
 import com.example.domain.model.DriverDecision
 import com.example.domain.model.DriverProfile
-import com.example.domain.model.OfferInput
 import com.example.domain.model.RealSpeedStats
 import com.example.domain.model.RegexConfig
 import com.example.domain.model.RuleConfig
@@ -108,9 +107,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   private val _billingMessage = MutableStateFlow<String?>(null)
   val billingMessage: StateFlow<String?> = _billingMessage.asStateFlow()
 
-  private val _parseErrorMessage = MutableStateFlow<String?>(null)
-  val parseErrorMessage: StateFlow<String?> = _parseErrorMessage.asStateFlow()
-
   private val _otaState = MutableStateFlow(OtaUiState())
   val otaState: StateFlow<OtaUiState> = _otaState.asStateFlow()
 
@@ -166,40 +162,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun evaluateManualOffer(
-    fareMxn: Double,
-    tripKm: Double,
-    pickupMinutes: Int,
-    tripMinutes: Int? = null,
-    destinationZone: String? = null,
-    sourceMethod: String = "Manual"
-  ) {
-    viewModelScope.launch {
-      val offer = OfferInput(
-        fareMxn = fareMxn,
-        tripKm = tripKm,
-        pickupMinutes = pickupMinutes,
-        tripMinutes = tripMinutes,
-        destinationZone = destinationZone?.takeIf { it.isNotBlank() },
-        rawText = "Manual: $$fareMxn · $tripKm km · $pickupMinutes min"
-      )
-      val rules = ruleConfig.value
-      val (offerId, result) = repository.evaluateAndRecordOffer(offer, sourceMethod)
-      val streak = repository.computeCurrentRejectionStreak()
-      overlayStateHolder.updateOfferVerdict(
-        offerId = offerId,
-        offer = offer,
-        result = result,
-        fingerprint = repository.offerFingerprint(offer),
-        source = sourceMethod,
-        streak = streak,
-        maxStreak = rules.maxConsecutiveRejections,
-        streakEnabled = rules.rejectionStreakEnabled
-      )
-      _parseErrorMessage.value = null
-    }
-  }
-
   fun simulateRawOfferText(rawText: String) {
     viewModelScope.launch {
       when (val parsed = repository.parseRawOfferText(rawText)) {
@@ -217,7 +179,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             maxStreak = rules.maxConsecutiveRejections,
             streakEnabled = rules.rejectionStreakEnabled
           )
-          _parseErrorMessage.value = null
         }
         is OfferParseResult.Failure -> {
           overlayStateHolder.reportParsingFailed(
@@ -225,14 +186,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             rawText = rawText,
             source = "Simulador OCR"
           )
-          _parseErrorMessage.value = parsed.reason
         }
       }
     }
-  }
-
-  fun clearParseError() {
-    _parseErrorMessage.value = null
   }
 
   fun recordDecision(offerId: Long, decision: DriverDecision) {

@@ -144,7 +144,7 @@ data class RuleEvaluation(
 data class DecisionResult(
   val verdict: Verdict,
   val reason: String,
-  val estimatedProfitMxn: Double,
+  val estimatedProfitMxn: Double?,
   val effectivePerKmMxn: Double?,
   val effectiveHourlyMxn: Double?,
   val evaluatedRules: List<RuleEvaluation>

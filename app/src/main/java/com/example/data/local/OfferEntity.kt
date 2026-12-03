@@ -19,7 +19,7 @@ data class OfferEntity(
   val surgeMultiplier: Double? = null,
   val verdictName: String,
   val reason: String,
-  val estimatedProfitMxn: Double,
+  val estimatedProfitMxn: Double?,
   val effectivePerKmMxn: Double?,
   val driverDecisionName: String,
   val sourceMethod: String,

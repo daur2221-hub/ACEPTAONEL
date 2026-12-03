@@ -37,7 +37,7 @@ import com.example.R
 import com.example.domain.engine.OfferParseResult
 import com.example.domain.model.CaptureActivityState
 import com.example.domain.model.CaptureMethod
-import com.example.domain.model.OfferInput
+import com.example.domain.model.Verdict
 import com.example.ui.overlay.FloatingControlBubble
 import com.example.ui.overlay.VerdictFrameOverlay
 import com.example.ui.theme.AceptaONelTheme
@@ -98,7 +98,7 @@ class ShiftCaptureService : Service() {
           }
           state.updateCaptureStatus(
             fallbackMethod,
-            "Pantalla compartida pausada · respaldo/manual activo"
+            "Pantalla compartida pausada · toca reiniciar para reactivar"
           )
         }
       }
@@ -166,11 +166,11 @@ class ShiftCaptureService : Service() {
       val fallbackStatus = when (resolvedMethod) {
         CaptureMethod.ACCESSIBILITY_FALLBACK -> "Lectura de pantalla (solo prueba) en espera"
         CaptureMethod.AUTOMATIC -> if (BuildConfig.ALLOW_ACCESSIBILITY_FALLBACK) {
-          "Respaldo automático (lectura/manual) en espera"
+          "Respaldo automático en espera"
         } else {
-          "Modo manual de respaldo activo"
+          "Captura de pantalla pendiente"
         }
-        CaptureMethod.SCREEN_SHARING -> "Compartir pantalla pendiente · modo manual"
+        CaptureMethod.SCREEN_SHARING -> "Compartir pantalla pendiente"
       }
       app.container.overlayStateHolder.setShiftStarted(
         method = resolvedMethod,
@@ -337,7 +337,10 @@ class ShiftCaptureService : Service() {
       when (val parsed = repo.parseRawOfferText(rawText, orangeButtonDetected)) {
         is OfferParseResult.Success -> {
           val fingerprint = repo.offerFingerprint(parsed.offer)
-          if (fingerprint == overlayState.state.value.lastOfferFingerprint) {
+          val currentDecision = overlayState.state.value.lastDecision
+          if (fingerprint == overlayState.state.value.lastOfferFingerprint &&
+            currentDecision?.verdict != Verdict.PENDIENTE
+          ) {
             overlayState.recordRawCaptureDebug(
               rawText = rawText,
               source = "OCR Pantalla",
@@ -468,36 +471,6 @@ class ShiftCaptureService : Service() {
                   putExtra(MainActivity.EXTRA_RELAUNCH_PROJECTION, true)
                 }
                 startActivity(launchIntent)
-              }
-            },
-            onToggleManualFallback = {
-              overlayStateHolder.setManualFallbackVisible(!state.showManualFallbackSheet)
-            },
-            onEvaluateManual = { fare, km, pickupMin ->
-              scope.launch {
-                val repo = app.container.repository
-                val rules = repo.ruleConfigFlow.first()
-                val manualOffer = OfferInput(
-                  fareMxn = fare,
-                  tripKm = km,
-                  pickupMinutes = pickupMin,
-                  rawText = "Manual: $$fare / $km km / $pickupMin min"
-                )
-                val (offerId, result) = repo.evaluateAndRecordOffer(
-                  offer = manualOffer,
-                  sourceMethod = "Manual"
-                )
-                val streak = repo.computeCurrentRejectionStreak()
-                overlayStateHolder.updateOfferVerdict(
-                  offerId = offerId,
-                  offer = manualOffer,
-                  result = result,
-                  fingerprint = repo.offerFingerprint(manualOffer),
-                  source = "Manual",
-                  streak = streak,
-                  maxStreak = rules.maxConsecutiveRejections,
-                  streakEnabled = rules.rejectionStreakEnabled
-                )
               }
             }
           )

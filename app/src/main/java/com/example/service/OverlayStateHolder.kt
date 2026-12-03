@@ -26,7 +26,6 @@ data class OverlayUiState(
   val lastOfferFingerprint: String? = null,
   val parsingFailed: Boolean = false,
   val parsingFailureMessage: String? = null,
-  val showManualFallbackSheet: Boolean = false,
   val currentRejectionStreak: Int = 0,
   val maxRejectionStreak: Int = 2,
   val rejectionStreakEnabled: Boolean = false,
@@ -64,7 +63,6 @@ class OverlayStateHolder {
         captureActivityState = CaptureActivityState.STOPPED,
         captureStatusText = "Turno detenido",
         isOfferOnScreen = false,
-        showManualFallbackSheet = false,
         parsingFailed = false,
         parsingFailureMessage = null,
         lastOfferFingerprint = null
@@ -165,7 +163,6 @@ class OverlayStateHolder {
         lastOfferFingerprint = fingerprint,
         parsingFailed = false,
         parsingFailureMessage = null,
-        showManualFallbackSheet = false,
         currentRejectionStreak = streak,
         maxRejectionStreak = maxStreak,
         rejectionStreakEnabled = streakEnabled,
@@ -191,10 +188,6 @@ class OverlayStateHolder {
         lastParseStatusText = "No se pudo leer completo: $message"
       )
     }
-  }
-
-  fun setManualFallbackVisible(visible: Boolean) {
-    _state.update { it.copy(showManualFallbackSheet = visible) }
   }
 
   fun updateStreak(streak: Int, maxStreak: Int, enabled: Boolean) {

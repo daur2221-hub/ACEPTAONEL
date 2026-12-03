@@ -7,6 +7,7 @@ import com.example.AceptaONelApp
 import com.example.BuildConfig
 import com.example.domain.engine.OfferParseResult
 import com.example.domain.model.CaptureMethod
+import com.example.domain.model.Verdict
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -63,7 +64,10 @@ class DiDiOfferAccessibilityService : AccessibilityService() {
       when (val parsed = repo.parseRawOfferText(rawText)) {
         is OfferParseResult.Success -> {
           val fingerprint = repo.offerFingerprint(parsed.offer)
-          if (fingerprint == overlayState.state.value.lastOfferFingerprint) {
+          val currentDecision = overlayState.state.value.lastDecision
+          if (fingerprint == overlayState.state.value.lastOfferFingerprint &&
+            currentDecision?.verdict != Verdict.PENDIENTE
+          ) {
             overlayState.recordRawCaptureDebug(
               rawText = rawText,
               source = "Accesibilidad",

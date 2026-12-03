@@ -23,11 +23,22 @@ class DecisionEngine {
     rules: RuleConfig,
     context: DecisionContext = DecisionContext()
   ): DecisionResult {
+    if (offer.tripKm <= 0.0) {
+      return DecisionResult(
+        verdict = Verdict.PENDIENTE,
+        reason = "No se pudo leer la distancia del viaje",
+        estimatedProfitMxn = null,
+        effectivePerKmMxn = null,
+        effectiveHourlyMxn = null,
+        evaluatedRules = emptyList()
+      )
+    }
+
     val safeTripKm = offer.tripKm.coerceAtLeast(0.0)
     val safePickupKm = (offer.pickupKm ?: 0.0).coerceAtLeast(0.0)
     val totalKm = safeTripKm + safePickupKm
     val estimatedProfit = offer.fareMxn - (totalKm * rules.costPerKmMxn)
-    val effectivePerKm: Double? = if (offer.tripKm > 0.0) offer.fareMxn / offer.tripKm else null
+    val effectivePerKm: Double = offer.fareMxn / offer.tripKm
     val totalTripMinutes =
       if (offer.tripMinutes != null && offer.tripMinutes > 0) {
         offer.tripMinutes + (offer.pickupMinutes ?: 0)
@@ -77,7 +88,7 @@ class DecisionEngine {
     }
 
     // 2. Minimo $ por km - solo distancia del viaje, sin incluir recogida
-    if (rules.minPerKmEnabled && effectivePerKm != null) {
+    if (rules.minPerKmEnabled) {
       val minKm = rules.minPerKmMxn
       val borderlineUpper = minKm + 0.5
       when {
@@ -372,7 +383,6 @@ class DecisionEngine {
   ): RuleEvaluation? {
     if (bands.isEmpty()) return null
 
-    // Find bands whose fare + km range cover this offer
     val rangeCandidates = bands.filter { band ->
       val fareMatches = offer.fareMxn >= band.minFareMxn && offer.fareMxn <= band.maxFareMxn
       val kmMatches = (band.minKm == null || offer.tripKm >= band.minKm) &&
@@ -382,7 +392,6 @@ class DecisionEngine {
 
     if (rangeCandidates.isEmpty()) return null
 
-    // Check if any matching band passes its pickup condition
     val passingBand = rangeCandidates.firstOrNull { band ->
       band.maxPickupMinutes == null ||
         offer.pickupMinutes == null ||
@@ -412,15 +421,17 @@ class DecisionEngine {
     verdict: Verdict,
     evaluations: List<RuleEvaluation>,
     effectivePerKm: Double?,
-    estimatedProfit: Double
+    estimatedProfit: Double?
   ): String {
     val worstRule = evaluations.firstOrNull { it.verdict == verdict }
     val perKmPart = effectivePerKm?.let { "$${formatDecimal(it)}/km" } ?: "$/km no disponible"
+    val profitPart = estimatedProfit?.let { "Ganancia $${formatAmount(it)}" } ?: "Ganancia no disponible"
     return when (verdict) {
       Verdict.NEL -> worstRule?.reason ?: "No cumple las reglas"
       Verdict.MAS_O_MENOS -> worstRule?.reason ?: "Viaje justo - $perKmPart"
-      Verdict.ACEPTA -> "$perKmPart - Ganancia $${formatAmount(estimatedProfit)}"
+      Verdict.ACEPTA -> "$perKmPart - $profitPart"
       Verdict.SIN_REGLA -> "Sin reglas aplicables"
+      Verdict.PENDIENTE -> "No se pudo leer la distancia del viaje"
     }
   }
 

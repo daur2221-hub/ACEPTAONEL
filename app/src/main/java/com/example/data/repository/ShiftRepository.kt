@@ -157,11 +157,15 @@ class ShiftRepository(
     settingsStore.updateLastOtaCheckMillis(timestampMillis)
   }
 
+  // Tracks single unconfirmed suspicious low-distance reads: dedupKey -> (firstReadKm, count)
+  private val pendingLowDistanceReads = mutableMapOf<String, Pair<Double, Int>>()
+
   suspend fun evaluateAndRecordOffer(
     offer: OfferInput,
     sourceMethod: String,
     initialDecision: DriverDecision = DriverDecision.PENDING
   ): Pair<Long, DecisionResult> {
+    val now = System.currentTimeMillis()
     val day = ensureTodayDayExists()
     val rules = settingsStore.ruleConfigFlow.first()
     val streak = computeCurrentRejectionStreak(day.dateIso)
@@ -169,27 +173,58 @@ class ShiftRepository(
       currentRejectionStreak = streak,
       todayHourlyRateMxn = if (day.durationMinutes > 0) day.hourlyNetMxn else null
     )
-    val result = decisionEngine.evaluate(offer, rules, context)
 
-    // Deduplicate: frames with the same fare, pickup address, and destination are the same offer
-    val latest = offerDao.getLatestOfferForDay(day.dateIso)
-    if (latest != null && isSameOffer(latest, offer) && initialDecision == DriverDecision.PENDING) {
-      return latest.id to result
+    // Deduplicate against recent offers in the active offer window (90s): 1 offer = 1 record
+    val recentOffers = offerDao.getRecentOffersForDay(day.dateIso)
+    val existing = if (initialDecision == DriverDecision.PENDING) {
+      recentOffers.firstOrNull { candidate ->
+        (now - candidate.timestampMillis) <= OFFER_DEDUP_WINDOW_MS &&
+          isSameOffer(candidate, offer)
+      }
+    } else {
+      null
+    }
+
+    val mergedOffer = if (existing != null) mergeOffers(existing, offer) else offer
+    val dedupKey = buildConfirmationKey(day.dateIso, mergedOffer)
+    val result = evaluateWithConfirmation(dedupKey, mergedOffer, rules, context)
+
+    if (existing != null) {
+      val updatedEntity = existing.copy(
+        fareMxn = mergedOffer.fareMxn,
+        tripKm = mergedOffer.tripKm,
+        pickupMinutes = mergedOffer.pickupMinutes,
+        pickupKm = mergedOffer.pickupKm,
+        tripMinutes = mergedOffer.tripMinutes,
+        pickupAddress = mergedOffer.pickupAddress,
+        destinationZone = mergedOffer.destinationZone,
+        isRiskZone = mergedOffer.isRiskZone,
+        surgeMultiplier = mergedOffer.surgeMultiplier ?: existing.surgeMultiplier,
+        verdictName = result.verdict.name,
+        reason = result.reason,
+        estimatedProfitMxn = result.estimatedProfitMxn,
+        effectivePerKmMxn = result.effectivePerKmMxn,
+        sourceMethod = sourceMethod,
+        appVersion = "v${BuildConfig.VERSION_NAME}",
+        rawText = offer.rawText.ifBlank { existing.rawText }
+      )
+      offerDao.updateOffer(updatedEntity)
+      return existing.id to result
     }
 
     val offerId = offerDao.insertOffer(
       OfferEntity(
         dateIso = day.dateIso,
-        timestampMillis = System.currentTimeMillis(),
-        fareMxn = offer.fareMxn,
-        tripKm = offer.tripKm,
-        pickupMinutes = offer.pickupMinutes,
-        pickupKm = offer.pickupKm,
-        tripMinutes = offer.tripMinutes,
-        pickupAddress = offer.pickupAddress,
-        destinationZone = offer.destinationZone,
-        isRiskZone = offer.isRiskZone,
-        surgeMultiplier = offer.surgeMultiplier,
+        timestampMillis = now,
+        fareMxn = mergedOffer.fareMxn,
+        tripKm = mergedOffer.tripKm,
+        pickupMinutes = mergedOffer.pickupMinutes,
+        pickupKm = mergedOffer.pickupKm,
+        tripMinutes = mergedOffer.tripMinutes,
+        pickupAddress = mergedOffer.pickupAddress,
+        destinationZone = mergedOffer.destinationZone,
+        isRiskZone = mergedOffer.isRiskZone,
+        surgeMultiplier = mergedOffer.surgeMultiplier,
         verdictName = result.verdict.name,
         reason = result.reason,
         estimatedProfitMxn = result.estimatedProfitMxn,
@@ -197,15 +232,80 @@ class ShiftRepository(
         driverDecisionName = initialDecision.name,
         sourceMethod = sourceMethod,
         appVersion = "v${BuildConfig.VERSION_NAME}",
-        rawText = offer.rawText
+        rawText = mergedOffer.rawText
       )
     )
 
     if (initialDecision == DriverDecision.ACCEPTED) {
-      applyAcceptedOfferToDay(day, offer, rules.costPerKmMxn)
+      applyAcceptedOfferToDay(day, mergedOffer, rules.costPerKmMxn)
     }
 
     return offerId to result
+  }
+
+  private fun evaluateWithConfirmation(
+    key: String,
+    offer: OfferInput,
+    rules: RuleConfig,
+    context: DecisionContext
+  ): DecisionResult {
+    if (offer.tripKm <= 0.0) {
+      return decisionEngine.evaluate(offer, rules, context)
+    }
+    val suspicious = isSuspiciousLowDistance(offer)
+    if (!suspicious) {
+      pendingLowDistanceReads.remove(key)
+      return decisionEngine.evaluate(offer, rules, context)
+    }
+
+    val previous = pendingLowDistanceReads[key]
+    val isConfirmedBySecondRead = previous != null && abs(previous.first - offer.tripKm) <= 0.15 && previous.second >= 1
+    return if (isConfirmedBySecondRead) {
+      pendingLowDistanceReads.remove(key)
+      decisionEngine.evaluate(offer, rules, context)
+    } else {
+      pendingLowDistanceReads[key] = offer.tripKm to 1
+      DecisionResult(
+        verdict = com.example.domain.model.Verdict.PENDIENTE,
+        reason = "Confirmando distancia (${String.format(Locale.US, "%.1f", offer.tripKm)} km)...",
+        estimatedProfitMxn = null,
+        effectivePerKmMxn = null,
+        effectiveHourlyMxn = null,
+        evaluatedRules = emptyList()
+      )
+    }
+  }
+
+  private fun isSuspiciousLowDistance(offer: OfferInput): Boolean {
+    if (offer.tripKm <= 0.0) return false
+    val impliedKmh = offer.tripMinutes?.takeIf { it >= 8 }?.let { min ->
+      offer.tripKm / (min / 60.0)
+    }
+    if (impliedKmh != null && impliedKmh < 10.0) return true
+    if (offer.fareMxn >= 40.0 && offer.tripKm < 2.0) return true
+    return false
+  }
+
+  private fun mergeOffers(existing: OfferEntity, incoming: OfferInput): OfferInput {
+    val bestTripKm = when {
+      incoming.tripKm <= 0.0 -> existing.tripKm
+      existing.tripKm >= 2.0 && incoming.tripKm < 2.0 && isSuspiciousLowDistance(incoming) -> existing.tripKm
+      else -> incoming.tripKm
+    }
+    return OfferInput(
+      fareMxn = incoming.fareMxn,
+      tripKm = bestTripKm,
+      pickupMinutes = incoming.pickupMinutes ?: existing.pickupMinutes,
+      pickupKm = incoming.pickupKm ?: existing.pickupKm,
+      tripMinutes = incoming.tripMinutes ?: existing.tripMinutes,
+      pickupAddress = incoming.pickupAddress?.takeIf { it.isNotBlank() } ?: existing.pickupAddress,
+      destinationZone = incoming.destinationZone?.takeIf { it.isNotBlank() } ?: existing.destinationZone,
+      isRiskZone = existing.isRiskZone || incoming.isRiskZone,
+      surgeMultiplier = incoming.surgeMultiplier ?: existing.surgeMultiplier,
+      additionalMxn = incoming.additionalMxn,
+      dynamicBaseMxn = incoming.dynamicBaseMxn,
+      rawText = incoming.rawText.ifBlank { existing.rawText }
+    )
   }
 
   private fun isSameOffer(existing: OfferEntity, incoming: OfferInput): Boolean {
@@ -217,20 +317,42 @@ class ShiftRepository(
     val existingDest = normalizeText(existing.destinationZone)
     val incomingDest = normalizeText(incoming.destinationZone)
 
-    // If addresses are present, match by fare + pickupAddress + destination
-    if (existingPickup.isNotEmpty() || incomingPickup.isNotEmpty() ||
-      existingDest.isNotEmpty() || incomingDest.isNotEmpty()
-    ) {
-      return existingPickup == incomingPickup && existingDest == incomingDest
-    }
+    val pickupCompatible = addressesCompatible(existingPickup, incomingPickup)
+    val destCompatible = addressesCompatible(existingDest, incomingDest)
 
-    // Fallback when manual offers have no address: match by fare + tripKm + pickupMinutes
-    return abs(existing.tripKm - incoming.tripKm) < 0.05 &&
-      existing.pickupMinutes == incoming.pickupMinutes
+    return pickupCompatible && destCompatible
+  }
+
+  private fun addressesCompatible(a: String, b: String): Boolean {
+    if (a.isEmpty() || b.isEmpty()) return true
+    if (a == b || a.contains(b) || b.contains(a)) return true
+    val tokensA = a.split(' ').filter { it.length >= 3 }.toSet()
+    val tokensB = b.split(' ').filter { it.length >= 3 }.toSet()
+    if (tokensA.isEmpty() || tokensB.isEmpty()) return a == b
+    val shared = tokensA.intersect(tokensB).size
+    val union = tokensA.union(tokensB).size
+    return shared.toDouble() / union.toDouble() >= 0.5
+  }
+
+  private fun buildConfirmationKey(dateIso: String, offer: OfferInput): String {
+    val fareKey = String.format(Locale.US, "%.2f", offer.fareMxn)
+    val pKey = normalizeText(offer.pickupAddress)
+    val dKey = normalizeText(offer.destinationZone)
+    return "$dateIso|$fareKey|$pKey|$dKey"
   }
 
   private fun normalizeText(value: String?): String {
-    return value?.trim()?.lowercase()?.replace(Regex("\\s+"), " ").orEmpty()
+    if (value.isNullOrBlank()) return ""
+    val decomposed = java.text.Normalizer.normalize(value.trim().lowercase(), java.text.Normalizer.Form.NFD)
+    return decomposed
+      .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+      .replace(Regex("[^a-z0-9 ]"), " ")
+      .replace(Regex("\\s+"), " ")
+      .trim()
+  }
+
+  companion object {
+    private const val OFFER_DEDUP_WINDOW_MS = 90_000L
   }
 
   suspend fun recordDriverDecision(offerId: Long, decision: DriverDecision) {
