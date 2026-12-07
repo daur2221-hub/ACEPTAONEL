@@ -17,6 +17,8 @@ data class OverlayUiState(
   val captureActivityState: CaptureActivityState = CaptureActivityState.STOPPED,
   val captureStatusText: String = "Turno detenido",
   val isOfferOnScreen: Boolean = false,
+  val isOnActiveTrip: Boolean = false,
+  val dismissedFingerprint: String? = null,
   val currentVerdict: Verdict = Verdict.SIN_REGLA,
   val verdictReason: String = "En espera de oferta DiDi...",
   val estimatedProfitMxn: Double? = null,
@@ -48,6 +50,8 @@ class OverlayStateHolder {
         captureActivityState = CaptureActivityState.IDLE,
         captureStatusText = status,
         isOfferOnScreen = false,
+        isOnActiveTrip = false,
+        dismissedFingerprint = null,
         currentVerdict = Verdict.SIN_REGLA,
         verdictReason = "En espera de oferta DiDi...",
         parsingFailed = false,
@@ -63,6 +67,8 @@ class OverlayStateHolder {
         captureActivityState = CaptureActivityState.STOPPED,
         captureStatusText = "Turno detenido",
         isOfferOnScreen = false,
+        isOnActiveTrip = false,
+        dismissedFingerprint = null,
         parsingFailed = false,
         parsingFailureMessage = null,
         lastOfferFingerprint = null
@@ -70,14 +76,21 @@ class OverlayStateHolder {
     }
   }
 
-  fun setCaptureIdle() {
+  fun setCaptureIdle(isOnActiveTrip: Boolean = false) {
     _state.update {
-      if (it.captureActivityState == CaptureActivityState.IDLE && !it.parsingFailed && !it.isOfferOnScreen) {
+      if (it.captureActivityState == CaptureActivityState.IDLE &&
+        !it.parsingFailed &&
+        !it.isOfferOnScreen &&
+        it.isOnActiveTrip == isOnActiveTrip &&
+        it.dismissedFingerprint == null
+      ) {
         it
       } else {
         it.copy(
           captureActivityState = CaptureActivityState.IDLE,
           isOfferOnScreen = false,
+          isOnActiveTrip = isOnActiveTrip,
+          dismissedFingerprint = null,
           parsingFailed = false,
           parsingFailureMessage = null,
           currentVerdict = Verdict.SIN_REGLA,
@@ -89,12 +102,26 @@ class OverlayStateHolder {
     }
   }
 
+  fun dismissVerdictOverlay() {
+    _state.update {
+      it.copy(
+        isOfferOnScreen = false,
+        captureActivityState = if (it.isShiftActive) CaptureActivityState.IDLE else CaptureActivityState.STOPPED,
+        dismissedFingerprint = it.lastOfferFingerprint,
+        currentVerdict = Verdict.SIN_REGLA,
+        verdictReason = "En espera de oferta DiDi...",
+        estimatedProfitMxn = null
+      )
+    }
+  }
+
   fun resetCaptureCycle() {
     _state.update {
       it.copy(
         captureActivityState = CaptureActivityState.IDLE,
         captureStatusText = "Captura reiniciada · Capturando",
         isOfferOnScreen = false,
+        dismissedFingerprint = null,
         parsingFailed = false,
         parsingFailureMessage = null,
         lastOfferFingerprint = null,
@@ -106,11 +133,12 @@ class OverlayStateHolder {
     }
   }
 
-  fun setCaptureReading(rawText: String, source: String) {
+  fun setCaptureReading(rawText: String, source: String, isOnActiveTrip: Boolean = false) {
     _state.update {
       it.copy(
         captureActivityState = CaptureActivityState.READING,
         isOfferOnScreen = true,
+        isOnActiveTrip = isOnActiveTrip,
         lastRawOcrText = rawText,
         lastRawOcrTimestamp = System.currentTimeMillis(),
         lastCaptureSource = source
@@ -149,14 +177,18 @@ class OverlayStateHolder {
     source: String,
     streak: Int,
     maxStreak: Int,
-    streakEnabled: Boolean
+    streakEnabled: Boolean,
+    isOnActiveTrip: Boolean = false
   ) {
     _state.update {
+      val suppressedByDismiss = it.dismissedFingerprint != null && it.dismissedFingerprint == fingerprint
       it.copy(
-        isOfferOnScreen = true,
-        currentVerdict = result.verdict,
-        verdictReason = result.reason,
-        estimatedProfitMxn = result.estimatedProfitMxn,
+        isOfferOnScreen = !suppressedByDismiss,
+        isOnActiveTrip = isOnActiveTrip,
+        dismissedFingerprint = if (suppressedByDismiss) it.dismissedFingerprint else null,
+        currentVerdict = if (suppressedByDismiss) Verdict.SIN_REGLA else result.verdict,
+        verdictReason = if (suppressedByDismiss) "En espera de oferta DiDi..." else result.reason,
+        estimatedProfitMxn = if (suppressedByDismiss) null else result.estimatedProfitMxn,
         lastOffer = offer,
         lastDecision = result,
         lastOfferId = offerId,
@@ -194,6 +226,7 @@ class OverlayStateHolder {
     _state.update {
       it.copy(
         isOfferOnScreen = false,
+        dismissedFingerprint = null,
         currentVerdict = Verdict.SIN_REGLA,
         verdictReason = "En espera de oferta DiDi...",
         estimatedProfitMxn = null,

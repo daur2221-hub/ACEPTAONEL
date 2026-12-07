@@ -27,6 +27,7 @@ import com.example.ota.OtaCheckResult
 import com.example.ota.OtaInstallResult
 import com.example.ota.OtaUpdateInfo
 import com.example.ota.OtaUpdateManager
+import com.example.service.OverlayStateHolder
 import com.example.service.OverlayUiState
 import com.example.ui.overlay.FloatingControlBubble
 import com.example.ui.overlay.VerdictFrameOverlay
@@ -60,17 +61,17 @@ class ExampleRobolectricTest {
   val composeRule = createComposeRule()
 
   @Test
-  fun `build config and package info report version 0_6_1 and code 7`() {
+  fun `build config and package info report version 0_6_2 and code 8`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val info = context.packageManager.getPackageInfo(context.packageName, 0)
-    assertEquals("0.6.1", BuildConfig.VERSION_NAME)
-    assertEquals(7, BuildConfig.VERSION_CODE)
-    assertEquals("0.6.1", info.versionName)
-    assertEquals(7L, PackageInfoCompat.getLongVersionCode(info))
+    assertEquals("0.6.2", BuildConfig.VERSION_NAME)
+    assertEquals(8, BuildConfig.VERSION_CODE)
+    assertEquals("0.6.2", info.versionName)
+    assertEquals(8L, PackageInfoCompat.getLongVersionCode(info))
   }
 
   @Test
-  fun `about screen shows version 0_6_1 beta cerrada code 7 and never exposes OTA URL`() {
+  fun `about screen shows version 0_6_2 beta cerrada code 8 and never exposes OTA URL`() {
     composeRule.setContent {
       AceptaONelTheme {
         AboutAndOtaSubsection(
@@ -84,14 +85,14 @@ class ExampleRobolectricTest {
     }
 
     composeRule.onNodeWithText("Acepta o Nel").assertIsDisplayed()
-    composeRule.onNodeWithText("Versión 0.6.1 · beta cerrada").assertIsDisplayed()
+    composeRule.onNodeWithText("Versión 0.6.2 · beta cerrada").assertIsDisplayed()
     composeRule.onNodeWithTag("settings_about_version_code").assertIsDisplayed()
-    composeRule.onNodeWithText("Código 7", substring = true).assertIsDisplayed()
+    composeRule.onNodeWithText("Código 8", substring = true).assertIsDisplayed()
     composeRule.onNodeWithText("Buscar actualización").assertIsDisplayed()
 
+    assertEquals(0, composeRule.onAllNodesWithText("Versión 0.6.1 · beta cerrada").fetchSemanticsNodes().size)
     assertEquals(0, composeRule.onAllNodesWithText("Versión 0.6 · beta cerrada").fetchSemanticsNodes().size)
     assertEquals(0, composeRule.onAllNodesWithText("0.5", substring = true).fetchSemanticsNodes().size)
-    assertEquals(0, composeRule.onAllNodesWithText("0.4", substring = true).fetchSemanticsNodes().size)
     assertEquals(0, composeRule.onAllNodesWithText("github", substring = true).fetchSemanticsNodes().size)
     assertEquals(0, composeRule.onAllNodesWithText("https://", substring = true).fetchSemanticsNodes().size)
   }
@@ -595,5 +596,104 @@ class ExampleRobolectricTest {
     } finally {
       db.close()
     }
+  }
+
+  @Test
+  fun `active trip offer shows bubble-only verdict without frame overlay and dismiss never stops capture`() {
+    var dismissCalled = 0
+    val activeTripOfferState = OverlayUiState(
+      isShiftActive = true,
+      isOverlayFrameEnabled = true,
+      isOfferOnScreen = true,
+      isOnActiveTrip = true,
+      captureActivityState = CaptureActivityState.READING,
+      currentVerdict = Verdict.ACEPTA,
+      verdictReason = "Cumple tus reglas",
+      estimatedProfitMxn = 42.0
+    )
+
+    composeRule.setContent {
+      AceptaONelTheme {
+        VerdictFrameOverlay(state = activeTripOfferState)
+        FloatingControlBubble(
+          state = activeTripOfferState,
+          onDrag = { _, _ -> },
+          onOpenApp = {},
+          onToggleOverlay = {},
+          onRestartCapture = {},
+          onDismissVerdict = { dismissCalled++ }
+        )
+      }
+    }
+
+    // Frame glow/banner is suppressed during an active trip so DiDi bottom bar is never covered
+    assertEquals(0, composeRule.onAllNodesWithTag("overlay_verdict_glow").fetchSemanticsNodes().size)
+    assertEquals(0, composeRule.onAllNodesWithTag("overlay_verdict_pill").fetchSemanticsNodes().size)
+
+    // Compact bubble-only verdict chip is shown and dismisses cleanly
+    composeRule.onNodeWithTag("overlay_bubble_verdict_chip").assertIsDisplayed()
+    composeRule.onNodeWithText("ACEPTA").assertIsDisplayed()
+    composeRule.onNodeWithTag("overlay_bubble_dismiss_verdict").performClick()
+    assertEquals(1, dismissCalled)
+
+    // Verify OverlayStateHolder state machine: dismiss keeps shift & capture alive and suppresses re-show
+    val holder = OverlayStateHolder()
+    holder.setShiftStarted(com.example.domain.model.CaptureMethod.AUTOMATIC, "En espera")
+    val sampleOffer = OfferInput(
+      fareMxn = 48.50,
+      tripKm = 6.8,
+      pickupMinutes = 3,
+      pickupKm = 0.8,
+      tripMinutes = 14,
+      pickupAddress = "Reforma 100",
+      destinationZone = "Durango 45"
+    )
+    val sampleDecision = com.example.domain.model.DecisionResult(
+      verdict = Verdict.ACEPTA,
+      reason = "Cumple tus reglas",
+      estimatedProfitMxn = 42.0,
+      effectivePerKmMxn = 7.13,
+      effectiveHourlyMxn = 148.0,
+      evaluatedRules = emptyList()
+    )
+    holder.updateOfferVerdict(
+      offerId = 10L,
+      offer = sampleOffer,
+      result = sampleDecision,
+      fingerprint = "48.50|reforma 100|durango 45|false",
+      source = "OCR Pantalla",
+      streak = 0,
+      maxStreak = 2,
+      streakEnabled = false,
+      isOnActiveTrip = true
+    )
+    assertTrue(holder.state.value.isOfferOnScreen)
+    assertTrue(holder.state.value.isOnActiveTrip)
+
+    holder.dismissVerdictOverlay()
+    assertFalse(holder.state.value.isOfferOnScreen)
+    assertTrue(holder.state.value.isShiftActive)
+    assertEquals(CaptureActivityState.IDLE, holder.state.value.captureActivityState)
+    assertEquals("48.50|reforma 100|durango 45|false", holder.state.value.dismissedFingerprint)
+
+    // Same offer frame still on screen remains dismissed
+    holder.updateOfferVerdict(
+      offerId = 10L,
+      offer = sampleOffer,
+      result = sampleDecision,
+      fingerprint = "48.50|reforma 100|durango 45|false",
+      source = "OCR Pantalla",
+      streak = 0,
+      maxStreak = 2,
+      streakEnabled = false,
+      isOnActiveTrip = true
+    )
+    assertFalse(holder.state.value.isOfferOnScreen)
+
+    // Once offer leaves screen, idle clears dismissedFingerprint so a new offer can show later
+    holder.setCaptureIdle(isOnActiveTrip = true)
+    assertFalse(holder.state.value.isOfferOnScreen)
+    assertNull(holder.state.value.dismissedFingerprint)
+    assertTrue(holder.state.value.isOnActiveTrip)
   }
 }

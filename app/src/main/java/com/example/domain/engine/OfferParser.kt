@@ -30,6 +30,18 @@ class OfferParser {
     RegexOption.IGNORE_CASE
   )
   private val acceptRegex = Regex("""\bAceptar\b""", RegexOption.IGNORE_CASE)
+  private val activeTripControlRegex = Regex(
+    """\b(?:Finalizar\s+viaje|Iniciar\s+viaje|Desliza\s+para\s+(?:finalizar|iniciar|completar)|Llegu[eé]\s+al\s+punto|En\s+viaje|Viaje\s+en\s+curso|Completar\s+viaje|Ir\s+a\s+recoger|Pasajero\s+a\s+bordo|Llamar\s+al\s+pasajero)\b""",
+    RegexOption.IGNORE_CASE
+  )
+  private val stackedOfferHintRegex = Regex(
+    """\b(?:siguiente\s+viaje|nuevo\s+pedido\s+en\s+ruta|viaje\s+encadenado)\b""",
+    RegexOption.IGNORE_CASE
+  )
+  private val idleMapRegex = Regex(
+    """\b(?:Buscando\s+pedidos|Desconectado|Conectarse|Conectarte)\b""",
+    RegexOption.IGNORE_CASE
+  )
   private val riskZoneRegex = Regex("""\bzona\s+(?:de\s+)?riesgo\b""", RegexOption.IGNORE_CASE)
   private val ratingTripsRegex = Regex("""\bviajes?\b|[★☆]""", RegexOption.IGNORE_CASE)
   private val ownOverlayNoiseRegex = Regex(
@@ -45,18 +57,45 @@ class OfferParser {
     RegexOption.IGNORE_CASE
   )
 
+  fun isOnActiveTripScreen(rawText: String): Boolean {
+    if (rawText.isBlank()) return false
+    val cleanedRaw = rawText.lines()
+      .map { it.trim() }
+      .filter { it.isNotEmpty() && !isOwnOverlayLine(it) }
+      .joinToString("\n")
+    return activeTripControlRegex.containsMatchIn(cleanedRaw) ||
+      stackedOfferHintRegex.containsMatchIn(cleanedRaw)
+  }
+
+  fun isIdleSearchingMap(rawText: String): Boolean {
+    if (rawText.isBlank()) return false
+    val cleanedRaw = rawText.lines()
+      .map { it.trim() }
+      .filter { it.isNotEmpty() && !isOwnOverlayLine(it) }
+      .joinToString("\n")
+    return idleMapRegex.containsMatchIn(cleanedRaw) && !activeTripControlRegex.containsMatchIn(cleanedRaw)
+  }
+
   fun isDiDiOfferVisible(rawText: String, orangeAcceptDetected: Boolean = false): Boolean {
     if (rawText.isBlank()) return false
     val filteredLines = rawText.lines().map { it.trim() }.filter { it.isNotEmpty() && !isOwnOverlayLine(it) }
     if (filteredLines.isEmpty()) return false
     val cleanedRaw = filteredLines.joinToString("\n")
     val hasHeader = cardHeaderRegex.containsMatchIn(cleanedRaw)
-    val hasAccept = acceptRegex.containsMatchIn(cleanedRaw) || orangeAcceptDetected
+    val hasAcceptText = acceptRegex.containsMatchIn(cleanedRaw)
+    val onTripScreen = activeTripControlRegex.containsMatchIn(cleanedRaw)
+
+    // Never confuse DiDi's active trip controls ("Finalizar viaje" orange button + ETA/fare) with an incoming offer
+    if (onTripScreen && !hasAcceptText && !hasHeader) {
+      return false
+    }
+
+    val hasAccept = hasAcceptText || (orangeAcceptDetected && !onTripScreen)
     if (hasHeader && hasAccept) return true
     val normalized = normalizeLegLines(filteredLines).joinToString("\n")
     val hasLeg = legRegex.containsMatchIn(normalized)
     val hasFareLike = Regex("""\$?\s*\d{2,4}(?:[.,]\d{2})\b""").containsMatchIn(cleanedRaw)
-    return (hasHeader || hasAccept) && hasLeg && hasFareLike
+    return (hasHeader || hasAcceptText) && hasLeg && hasFareLike
   }
 
   /**
@@ -330,6 +369,7 @@ class OfferParser {
       val lower = candidate.lowercase()
       if (legRegex.containsMatchIn(candidate) || standaloneKmRegex.matches(candidate)) break
       if (acceptRegex.containsMatchIn(candidate) || lower == "rechazar" || lower == "ver más") break
+      if (activeTripControlRegex.containsMatchIn(candidate)) break
       if (cardHeaderRegex.matches(candidate)) break
       if (candidate.startsWith("$")) continue
       if (Regex("""^\d+(?:[.,]\d+)?x$""", RegexOption.IGNORE_CASE).matches(candidate)) continue

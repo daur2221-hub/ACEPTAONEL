@@ -28,6 +28,7 @@ import android.view.WindowManager
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.lifecycle.setViewTreeLifecycleOwner
@@ -83,6 +84,18 @@ class ShiftCaptureService : Service() {
 
   private var lastFrameTimestamp = 0L
   private val isProcessingOcr = AtomicBoolean(false)
+  private var lastActiveTripSeenTimestamp = 0L
+  private var consecutiveNonTripIdleFrames = 0
+
+  private val offerExpiryRunnable = Runnable {
+    val app = application as? AceptaONelApp ?: return@Runnable
+    val holder = app.container.overlayStateHolder
+    if (holder.state.value.isOfferOnScreen) {
+      holder.setCaptureIdle(
+        isOnActiveTrip = System.currentTimeMillis() - lastActiveTripSeenTimestamp <= ACTIVE_TRIP_CONTEXT_WINDOW_MS
+      )
+    }
+  }
 
   private val projectionCallback = object : MediaProjection.Callback() {
     override fun onStop() {
@@ -115,15 +128,18 @@ class ShiftCaptureService : Service() {
     val action = intent?.action ?: ACTION_START_SHIFT
 
     if (action == ACTION_STOP_SHIFT) {
+      cancelOfferExpiryTimer()
       scope.launch {
         app.container.repository.stopShift()
         app.container.overlayStateHolder.setShiftStopped()
+        detachFrameOverlayWindow()
         stopSelf()
       }
       return START_NOT_STICKY
     }
 
     if (action == ACTION_RESTART_CAPTURE) {
+      cancelOfferExpiryTimer()
       lastFrameTimestamp = 0L
       isProcessingOcr.set(false)
       app.container.overlayStateHolder.resetCaptureCycle()
@@ -370,24 +386,71 @@ class ShiftCaptureService : Service() {
     return false
   }
 
+  private fun cancelOfferExpiryTimer() {
+    mainHandler.removeCallbacks(offerExpiryRunnable)
+  }
+
+  private fun rescheduleOfferExpiryTimer() {
+    mainHandler.removeCallbacks(offerExpiryRunnable)
+    mainHandler.postDelayed(offerExpiryRunnable, OFFER_EXPIRY_FAILSAFE_MS)
+  }
+
+  private fun detectActiveTripContext(
+    repo: com.example.data.repository.ShiftRepository,
+    rawText: String,
+    offerVisible: Boolean
+  ): Boolean {
+    val now = System.currentTimeMillis()
+    if (repo.isOnActiveTripScreen(rawText)) {
+      lastActiveTripSeenTimestamp = now
+      consecutiveNonTripIdleFrames = 0
+      return true
+    }
+    if (repo.isIdleSearchingMap(rawText) && !offerVisible) {
+      lastActiveTripSeenTimestamp = 0L
+      consecutiveNonTripIdleFrames = 0
+      return false
+    }
+    if (!offerVisible) {
+      consecutiveNonTripIdleFrames++
+      if (consecutiveNonTripIdleFrames >= 2) {
+        lastActiveTripSeenTimestamp = 0L
+        return false
+      }
+    }
+    return lastActiveTripSeenTimestamp > 0L && (now - lastActiveTripSeenTimestamp) <= ACTIVE_TRIP_CONTEXT_WINDOW_MS
+  }
+
   private fun processCapturedText(rawText: String, orangeButtonDetected: Boolean) {
     val app = application as? AceptaONelApp ?: return
     val repo = app.container.repository
     val overlayState = app.container.overlayStateHolder
 
     val offerVisible = repo.isDiDiOfferVisible(rawText, orangeButtonDetected)
+    val onActiveTrip = detectActiveTripContext(repo, rawText, offerVisible)
     if (!offerVisible) {
-      overlayState.setCaptureIdle()
+      cancelOfferExpiryTimer()
+      overlayState.setCaptureIdle(isOnActiveTrip = onActiveTrip)
       return
     }
 
-    overlayState.setCaptureReading(rawText = rawText, source = "OCR Pantalla")
+    rescheduleOfferExpiryTimer()
+    if (overlayState.state.value.dismissedFingerprint == null) {
+      overlayState.setCaptureReading(
+        rawText = rawText,
+        source = "OCR Pantalla",
+        isOnActiveTrip = onActiveTrip
+      )
+    }
 
     scope.launch(Dispatchers.Default) {
       val rules = repo.ruleConfigFlow.first()
       when (val parsed = repo.parseRawOfferText(rawText, orangeButtonDetected)) {
         is OfferParseResult.Success -> {
           val fingerprint = repo.offerFingerprint(parsed.offer)
+          if (fingerprint == overlayState.state.value.dismissedFingerprint) {
+            return@launch
+          }
           val currentDecision = overlayState.state.value.lastDecision
           if (fingerprint == overlayState.state.value.lastOfferFingerprint &&
             currentDecision?.verdict != Verdict.PENDIENTE
@@ -412,11 +475,13 @@ class ShiftCaptureService : Service() {
             source = "OCR Pantalla",
             streak = streak,
             maxStreak = rules.maxConsecutiveRejections,
-            streakEnabled = rules.rejectionStreakEnabled
+            streakEnabled = rules.rejectionStreakEnabled,
+            isOnActiveTrip = onActiveTrip
           )
         }
         is OfferParseResult.Failure -> {
           // Do NOT burn/record an incomplete offer — expose raw OCR & missing fields in debug view
+          cancelOfferExpiryTimer()
           overlayState.reportParsingFailed(
             message = parsed.reason,
             rawText = rawText,
@@ -429,13 +494,15 @@ class ShiftCaptureService : Service() {
 
   private fun attachOverlaysIfPermitted() {
     if (!Settings.canDrawOverlays(this)) return
-    if (frameOverlayView != null && bubbleOverlayView != null) return
+    if (bubbleOverlayView != null) return
 
     val wm = getSystemService(WindowManager::class.java) ?: return
     windowManager = wm
 
-    val lifecycleOwner = OverlayLifecycleOwner().also { it.onCreate() }
-    overlayLifecycleOwner = lifecycleOwner
+    val lifecycleOwner = overlayLifecycleOwner ?: OverlayLifecycleOwner().also {
+      it.onCreate()
+      overlayLifecycleOwner = it
+    }
 
     val app = application as AceptaONelApp
     val overlayStateHolder = app.container.overlayStateHolder
@@ -447,36 +514,13 @@ class ShiftCaptureService : Service() {
       WindowManager.LayoutParams.TYPE_PHONE
     }
 
-    // 1. Touch-passthrough full-screen colored verdict border frame
-    val frameParams = WindowManager.LayoutParams(
-      WindowManager.LayoutParams.MATCH_PARENT,
-      WindowManager.LayoutParams.MATCH_PARENT,
-      overlayType,
-      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-      PixelFormat.TRANSLUCENT
-    )
-    val frameView = ComposeView(this).apply {
-      setViewTreeLifecycleOwner(lifecycleOwner)
-      setViewTreeSavedStateRegistryOwner(lifecycleOwner)
-      setViewTreeViewModelStoreOwner(lifecycleOwner)
-      setContent {
-        AceptaONelTheme(darkTheme = true) {
-          val state by overlayStateHolder.state.collectAsState()
-          VerdictFrameOverlay(state = state)
-        }
-      }
-    }
-    frameOverlayView = frameView
-    wm.addView(frameView, frameParams)
-
-    // 2. Draggable floating control bubble (control only — no Accept/Reject buttons)
+    // Draggable floating control bubble (only touchable window; everything outside passes straight to DiDi)
     val bubbleParams = WindowManager.LayoutParams(
       WindowManager.LayoutParams.WRAP_CONTENT,
       WindowManager.LayoutParams.WRAP_CONTENT,
       overlayType,
-      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
       PixelFormat.TRANSLUCENT
     ).apply {
       gravity = Gravity.TOP or Gravity.END
@@ -486,6 +530,7 @@ class ShiftCaptureService : Service() {
     bubbleLayoutParams = bubbleParams
 
     val bubbleView = ComposeView(this).apply {
+      setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
       setViewTreeLifecycleOwner(lifecycleOwner)
       setViewTreeSavedStateRegistryOwner(lifecycleOwner)
       setViewTreeViewModelStoreOwner(lifecycleOwner)
@@ -511,6 +556,7 @@ class ShiftCaptureService : Service() {
               overlayStateHolder.toggleOverlayFrame()
             },
             onRestartCapture = {
+              cancelOfferExpiryTimer()
               lastFrameTimestamp = 0L
               isProcessingOcr.set(false)
               overlayStateHolder.resetCaptureCycle()
@@ -523,6 +569,10 @@ class ShiftCaptureService : Service() {
                 }
                 startActivity(launchIntent)
               }
+            },
+            onDismissVerdict = {
+              cancelOfferExpiryTimer()
+              overlayStateHolder.dismissVerdictOverlay()
             }
           )
         }
@@ -530,6 +580,82 @@ class ShiftCaptureService : Service() {
     }
     bubbleOverlayView = bubbleView
     wm.addView(bubbleView, bubbleParams)
+
+    // Dynamically attach/remove the non-touchable verdict window so NO invisible overlay sits over DiDi
+    scope.launch {
+      overlayStateHolder.state.collect { state ->
+        val showFullFrame = state.isShiftActive &&
+          state.isOverlayFrameEnabled &&
+          state.isOfferOnScreen &&
+          !state.isOnActiveTrip
+        syncFrameOverlayWindow(showFullFrame)
+      }
+    }
+  }
+
+  private fun syncFrameOverlayWindow(shouldShow: Boolean) {
+    if (shouldShow) {
+      attachFrameOverlayWindow()
+    } else {
+      detachFrameOverlayWindow()
+    }
+  }
+
+  private fun attachFrameOverlayWindow() {
+    if (frameOverlayView != null || !Settings.canDrawOverlays(this)) return
+    val wm = windowManager ?: getSystemService(WindowManager::class.java)?.also { windowManager = it } ?: return
+    val lifecycleOwner = overlayLifecycleOwner ?: return
+    val app = application as AceptaONelApp
+    val overlayStateHolder = app.container.overlayStateHolder
+
+    val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+    } else {
+      @Suppress("DEPRECATION")
+      WindowManager.LayoutParams.TYPE_PHONE
+    }
+
+    // Non-touchable, non-focusable top-region window ONLY: leaves bottom 44% (DiDi bottom bar) completely uncovered
+    val topRegionHeight = (resources.displayMetrics.heightPixels * 0.56f).toInt().coerceAtLeast(240)
+    val frameParams = WindowManager.LayoutParams(
+      WindowManager.LayoutParams.MATCH_PARENT,
+      topRegionHeight,
+      overlayType,
+      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+      PixelFormat.TRANSLUCENT
+    ).apply {
+      gravity = Gravity.TOP or Gravity.START
+      alpha = 0.78f
+    }
+
+    val frameView = ComposeView(this).apply {
+      setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+      setViewTreeLifecycleOwner(lifecycleOwner)
+      setViewTreeSavedStateRegistryOwner(lifecycleOwner)
+      setViewTreeViewModelStoreOwner(lifecycleOwner)
+      setContent {
+        AceptaONelTheme(darkTheme = true) {
+          val state by overlayStateHolder.state.collectAsState()
+          VerdictFrameOverlay(state = state)
+        }
+      }
+    }
+    frameOverlayView = frameView
+    runCatching { wm.addView(frameView, frameParams) }.onFailure {
+      frameOverlayView = null
+    }
+  }
+
+  private fun detachFrameOverlayWindow() {
+    val view = frameOverlayView ?: return
+    frameOverlayView = null
+    val wm = windowManager
+    runCatching { wm?.removeViewImmediate(view) }.onFailure {
+      runCatching { wm?.removeView(view) }
+    }
   }
 
   private fun buildNotification(): Notification {
@@ -574,16 +700,17 @@ class ShiftCaptureService : Service() {
   }
 
   private fun detachOverlays() {
+    cancelOfferExpiryTimer()
+    detachFrameOverlayWindow()
     val wm = windowManager
-    frameOverlayView?.let { runCatching { wm?.removeView(it) } }
     bubbleOverlayView?.let { runCatching { wm?.removeView(it) } }
-    frameOverlayView = null
     bubbleOverlayView = null
     overlayLifecycleOwner?.onDestroy()
     overlayLifecycleOwner = null
   }
 
   override fun onDestroy() {
+    cancelOfferExpiryTimer()
     releaseMediaProjection()
     detachOverlays()
     runCatching { textRecognizer.close() }
@@ -599,6 +726,8 @@ class ShiftCaptureService : Service() {
     const val EXTRA_PROJECTION_DATA = "extra_projection_data"
     const val EXTRA_CAPTURE_METHOD = "extra_capture_method"
     private const val NOTIFICATION_ID = 4012
+    private const val OFFER_EXPIRY_FAILSAFE_MS = 10_000L
+    private const val ACTIVE_TRIP_CONTEXT_WINDOW_MS = 120_000L
     private val OWN_OVERLAY_LINE_REGEX = Regex(
       """^(?:ACEPTA|M[AÁ]S\s+O\s+MENOS|NEL|PENDIENTE|SIN\s+REGLA)$|^(?:Gan\.|Racha\s+\d+|Confirmando\s+distancia|No\s+se\s+pudo\s+leer\s+la\s+distancia|En\s+espera\s+de\s+oferta|Sin\s+reglas\s+activas)""",
       RegexOption.IGNORE_CASE

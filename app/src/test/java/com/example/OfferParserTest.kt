@@ -296,4 +296,46 @@ class OfferParserTest {
     assertEquals("Origen 10", result.offer.pickupAddress)
     assertEquals("Destino 20", result.offer.destinationZone)
   }
+
+  @Test
+  fun `active trip Finalizar viaje screen with orange button never false-triggers an offer`() {
+    val activeTripScreen = """
+      12 min (4.2 km)
+      $239.81
+      Av. Insurgentes Sur 900
+      Finalizar viaje
+    """.trimIndent()
+
+    assertTrue(parser.isOnActiveTripScreen(activeTripScreen))
+    assertFalse(parser.isIdleSearchingMap(activeTripScreen))
+    assertFalse(parser.isDiDiOfferVisible(activeTripScreen, orangeAcceptDetected = true))
+  }
+
+  @Test
+  fun `detects idle searching map vs stacked offer during active trip`() {
+    val idleMap = """
+      Buscando pedidos en tu zona
+      Conectado
+      $239.81
+    """.trimIndent()
+    assertTrue(parser.isIdleSearchingMap(idleMap))
+    assertFalse(parser.isOnActiveTripScreen(idleMap))
+    assertFalse(parser.isDiDiOfferVisible(idleMap, orangeAcceptDetected = true))
+
+    val stackedOffer = """
+      Finalizar viaje
+      Moto
+      $48.50
+      3 min (0.8 km)
+      Av. Reforma 100
+      14 min (6.8 km)
+      Calle Durango 45
+      Aceptar
+    """.trimIndent()
+    assertTrue(parser.isOnActiveTripScreen(stackedOffer))
+    assertTrue(parser.isDiDiOfferVisible(stackedOffer, orangeAcceptDetected = true))
+    val parsed = parser.parse(stackedOffer, orangeAcceptDetected = true) as OfferParseResult.Success
+    assertEquals(48.50, parsed.offer.fareMxn, 0.01)
+    assertEquals(6.8, parsed.offer.tripKm, 0.01)
+  }
 }

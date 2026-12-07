@@ -24,6 +24,8 @@ class DiDiOfferAccessibilityService : AccessibilityService() {
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
   private var lastProcessedTimestamp = 0L
+  private var lastActiveTripSeenTimestamp = 0L
+  private var consecutiveNonTripIdleFrames = 0
 
   override fun onAccessibilityEvent(event: AccessibilityEvent?) {
     if (!BuildConfig.ALLOW_ACCESSIBILITY_FALLBACK) return
@@ -47,24 +49,52 @@ class DiDiOfferAccessibilityService : AccessibilityService() {
     val textBuilder = StringBuilder()
     collectNodeText(root, textBuilder)
     val rawText = textBuilder.toString().trim()
+    val repo = app.container.repository
     if (rawText.length < 6) {
       overlayState.setCaptureIdle()
       return
     }
 
-    val repo = app.container.repository
-    if (!repo.isDiDiOfferVisible(rawText)) {
-      overlayState.setCaptureIdle()
+    val offerVisible = repo.isDiDiOfferVisible(rawText)
+    val onActiveTrip = when {
+      repo.isOnActiveTripScreen(rawText) -> {
+        lastActiveTripSeenTimestamp = now
+        consecutiveNonTripIdleFrames = 0
+        true
+      }
+      repo.isIdleSearchingMap(rawText) && !offerVisible -> {
+        lastActiveTripSeenTimestamp = 0L
+        consecutiveNonTripIdleFrames = 0
+        false
+      }
+      else -> {
+        if (!offerVisible) {
+          consecutiveNonTripIdleFrames++
+          if (consecutiveNonTripIdleFrames >= 2) {
+            lastActiveTripSeenTimestamp = 0L
+          }
+        }
+        lastActiveTripSeenTimestamp > 0L && (now - lastActiveTripSeenTimestamp) <= 120_000L
+      }
+    }
+
+    if (!offerVisible) {
+      overlayState.setCaptureIdle(isOnActiveTrip = onActiveTrip)
       return
     }
 
-    overlayState.setCaptureReading(rawText = rawText, source = "Accesibilidad")
+    if (overlayState.state.value.dismissedFingerprint == null) {
+      overlayState.setCaptureReading(rawText = rawText, source = "Accesibilidad", isOnActiveTrip = onActiveTrip)
+    }
 
     scope.launch {
       val rules = repo.ruleConfigFlow.first()
       when (val parsed = repo.parseRawOfferText(rawText)) {
         is OfferParseResult.Success -> {
           val fingerprint = repo.offerFingerprint(parsed.offer)
+          if (fingerprint == overlayState.state.value.dismissedFingerprint) {
+            return@launch
+          }
           val currentDecision = overlayState.state.value.lastDecision
           if (fingerprint == overlayState.state.value.lastOfferFingerprint &&
             currentDecision?.verdict != Verdict.PENDIENTE
@@ -89,7 +119,8 @@ class DiDiOfferAccessibilityService : AccessibilityService() {
             source = "Accesibilidad",
             streak = streak,
             maxStreak = rules.maxConsecutiveRejections,
-            streakEnabled = rules.rejectionStreakEnabled
+            streakEnabled = rules.rejectionStreakEnabled,
+            isOnActiveTrip = onActiveTrip
           )
         }
         is OfferParseResult.Failure -> {

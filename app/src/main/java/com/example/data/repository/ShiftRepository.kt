@@ -149,6 +149,12 @@ class ShiftRepository(
   fun isDiDiOfferVisible(rawText: String, orangeAcceptDetected: Boolean = false): Boolean =
     offerParser.isDiDiOfferVisible(rawText, orangeAcceptDetected)
 
+  fun isOnActiveTripScreen(rawText: String): Boolean =
+    offerParser.isOnActiveTripScreen(rawText)
+
+  fun isIdleSearchingMap(rawText: String): Boolean =
+    offerParser.isIdleSearchingMap(rawText)
+
   fun offerFingerprint(offer: OfferInput): String = offerParser.offerFingerprint(offer)
 
   suspend fun parseRawOfferText(

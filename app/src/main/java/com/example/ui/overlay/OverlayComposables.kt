@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LayersClear
 import androidx.compose.material.icons.filled.Refresh
@@ -77,12 +78,16 @@ fun verdictColor(verdict: Verdict): Color = when (verdict) {
 }
 
 /**
- * Full-screen touch-passthrough Xiaomi AOD-style luminous edge glow + high-contrast top verdict banner.
- * Shown ONLY while a live offer is on screen. Hidden completely in idle state.
+ * Non-touchable, non-focusable top-region verdict banner + upper edge glow.
+ * - Shown ONLY while a live offer is on screen and driver is NOT on an active trip.
+ * - Never covers or paints over DiDi's bottom bar ("Finalizar viaje" / "Aceptar" / "Rechazar").
+ * - Hidden immediately and completely as soon as the offer disappears or is dismissed.
  */
 @Composable
 fun VerdictFrameOverlay(state: OverlayUiState) {
-  if (!state.isShiftActive || !state.isOverlayFrameEnabled || !state.isOfferOnScreen) return
+  if (!state.isShiftActive || !state.isOverlayFrameEnabled || !state.isOfferOnScreen || state.isOnActiveTrip) {
+    return
+  }
 
   val frameColor by animateColorAsState(
     targetValue = verdictColor(state.currentVerdict),
@@ -96,11 +101,12 @@ fun VerdictFrameOverlay(state: OverlayUiState) {
         .fillMaxSize()
         .testTag("overlay_verdict_glow")
     ) {
-      val glowDepth = 48.dp.toPx().coerceAtMost(minOf(size.width, size.height) * 0.45f)
+      val glowDepth = 42.dp.toPx().coerceAtMost(minOf(size.width, size.height) * 0.4f)
+      val sideHeight = (size.height * 0.55f).coerceAtLeast(glowDepth)
       val edgeStops = listOf(
-        frameColor.copy(alpha = 0.92f),
-        frameColor.copy(alpha = 0.40f),
-        frameColor.copy(alpha = 0.10f),
+        frameColor.copy(alpha = 0.75f),
+        frameColor.copy(alpha = 0.32f),
+        frameColor.copy(alpha = 0.08f),
         Color.Transparent
       )
 
@@ -115,18 +121,7 @@ fun VerdictFrameOverlay(state: OverlayUiState) {
         size = Size(size.width, glowDepth)
       )
 
-      // Bottom edge glow fading upward
-      drawRect(
-        brush = Brush.verticalGradient(
-          colors = edgeStops.reversed(),
-          startY = size.height - glowDepth,
-          endY = size.height
-        ),
-        topLeft = Offset(0f, size.height - glowDepth),
-        size = Size(size.width, glowDepth)
-      )
-
-      // Left edge glow fading rightward
+      // Upper left & right side edge glows only (leaves DiDi bottom bar completely untouched)
       drawRect(
         brush = Brush.horizontalGradient(
           colors = edgeStops,
@@ -134,10 +129,9 @@ fun VerdictFrameOverlay(state: OverlayUiState) {
           endX = glowDepth
         ),
         topLeft = Offset.Zero,
-        size = Size(glowDepth, size.height)
+        size = Size(glowDepth, sideHeight)
       )
 
-      // Right edge glow fading leftward
       drawRect(
         brush = Brush.horizontalGradient(
           colors = edgeStops.reversed(),
@@ -145,7 +139,7 @@ fun VerdictFrameOverlay(state: OverlayUiState) {
           endX = size.width
         ),
         topLeft = Offset(size.width - glowDepth, 0f),
-        size = Size(glowDepth, size.height)
+        size = Size(glowDepth, sideHeight)
       )
     }
 
@@ -156,7 +150,7 @@ fun VerdictFrameOverlay(state: OverlayUiState) {
     ) {
       Surface(
         shape = RoundedCornerShape(16.dp),
-        color = Color(0xFF0D0D10).copy(alpha = 0.96f),
+        color = Color(0xFF0D0D10).copy(alpha = 0.88f),
         border = BorderStroke(2.dp, frameColor),
         shadowElevation = 10.dp,
         modifier = Modifier
@@ -247,7 +241,8 @@ fun FloatingControlBubble(
   onDrag: (Float, Float) -> Unit,
   onOpenApp: () -> Unit,
   onToggleOverlay: () -> Unit,
-  onRestartCapture: () -> Unit
+  onRestartCapture: () -> Unit,
+  onDismissVerdict: () -> Unit = {}
 ) {
   val isCaptureActive = state.isShiftActive && state.captureActivityState != CaptureActivityState.STOPPED
   val captureDotColor = if (isCaptureActive) VerdictAceptaColor else VerdictNelColor
@@ -271,11 +266,107 @@ fun FloatingControlBubble(
     }
   }
 
+  val showBubbleOnlyVerdict = state.isShiftActive &&
+    state.isOverlayFrameEnabled &&
+    state.isOfferOnScreen &&
+    state.isOnActiveTrip
+
   Column(
     horizontalAlignment = Alignment.End,
     verticalArrangement = Arrangement.spacedBy(8.dp)
   ) {
     if (isCollapsed) {
+      if (showBubbleOnlyVerdict) {
+        val vColor = verdictColor(state.currentVerdict)
+        val vTextColor = if (state.currentVerdict == Verdict.NEL) Color.White else Color(0xFF0D0D10)
+        Surface(
+          shape = RoundedCornerShape(24.dp),
+          color = CharcoalSurface.copy(alpha = 0.96f),
+          border = BorderStroke(2.dp, vColor),
+          shadowElevation = 10.dp,
+          modifier = Modifier
+            .pointerInput(Unit) {
+              detectDragGestures { change, dragAmount ->
+                change.consume()
+                onDrag(dragAmount.x, dragAmount.y)
+              }
+            }
+            .testTag("overlay_bubble_verdict_chip")
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(start = 6.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+          ) {
+            Box(
+              contentAlignment = Alignment.Center,
+              modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .clickable {
+                  isCollapsed = false
+                  interactionNonce++
+                }
+                .testTag("overlay_bubble_collapsed")
+            ) {
+              Icon(
+                imageVector = Icons.Filled.TwoWheeler,
+                contentDescription = "Expandir burbuja de Acepta o Nel",
+                tint = OffWhiteText,
+                modifier = Modifier.size(18.dp)
+              )
+              Box(
+                modifier = Modifier
+                  .align(Alignment.BottomEnd)
+                  .padding(3.dp)
+                  .testTag("overlay_bubble_status_dot")
+                  .semantics {
+                    contentDescription = if (isCaptureActive) "Captura activa" else "Captura inactiva"
+                  }
+                  .size(8.dp)
+                  .clip(CircleShape)
+                  .background(captureDotColor)
+              )
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = vColor
+            ) {
+              Text(
+                text = state.currentVerdict.labelEs,
+                color = vTextColor,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.ExtraBold,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+              )
+            }
+            state.estimatedProfitMxn?.let { profit ->
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(
+                text = "$${profit.roundToInt()}",
+                color = OffWhiteText,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+              )
+            }
+            IconButton(
+              onClick = onDismissVerdict,
+              modifier = Modifier
+                .size(32.dp)
+                .testTag("overlay_bubble_dismiss_verdict")
+            ) {
+              Icon(
+                imageVector = Icons.Filled.Close,
+                contentDescription = "Ocultar aviso de Acepta o Nel",
+                tint = MutedGrayText,
+                modifier = Modifier.size(16.dp)
+              )
+            }
+          }
+        }
+        return@Column
+      }
+
       Surface(
         shape = CircleShape,
         color = CharcoalSurface.copy(alpha = 0.96f),
@@ -427,6 +518,25 @@ fun FloatingControlBubble(
             contentDescription = "Reiniciar captura",
             tint = OffWhiteText
           )
+        }
+
+        // Dismiss Acepta o Nel verdict overlay only (never touches DiDi or stops capture)
+        if (state.isOfferOnScreen) {
+          IconButton(
+            onClick = {
+              interactionNonce++
+              onDismissVerdict()
+            },
+            modifier = Modifier
+              .size(38.dp)
+              .testTag("overlay_bubble_dismiss_verdict_expanded")
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Close,
+              contentDescription = "Ocultar veredicto",
+              tint = MutedGrayText
+            )
+          }
         }
 
         // Manual collapse button

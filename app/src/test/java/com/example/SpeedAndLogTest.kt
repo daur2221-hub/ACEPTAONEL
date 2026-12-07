@@ -104,8 +104,8 @@ class SpeedAndLogTest {
       )
     )
 
-    val text = OfferLogFormatter.formatPlainTextLog(offers, rules, "0.6.1", 7, dateLabel = "2026-12-02")
-    assertTrue(text.contains("REGISTRO ACEPTA O NEL - v0.6.1 (cod. 7) | 2026-12-02"))
+    val text = OfferLogFormatter.formatPlainTextLog(offers, rules, "0.6.2", 8, dateLabel = "2026-12-04")
+    assertTrue(text.contains("REGISTRO ACEPTA O NEL - v0.6.2 (cod. 8) | 2026-12-04"))
     assertTrue(text.contains("tarifa min Sin minimo"))
     assertTrue(text.contains("$88.60"))
     assertTrue(text.contains("viaje 14.4 km"))
